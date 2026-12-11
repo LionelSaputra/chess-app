@@ -114,7 +114,7 @@ export const LESSONS: Lesson[] = [
       {
         id: 'p3-s1',
         title: 'Amankan Raja dengan Rokade (Castling)',
-        fen: 'r1bqk2r/pppp1ppp/2n2n2/2b1p3/2B1P3/5N2/PPPP1PPP/RNBQK2R w KQkq - 4 4',
+        fen: 'r1bqk2r/ppp2ppp/2np1n2/2b1p3/2B1P3/3P1N2/PPP2PPP/RNBQK2R w KQkq - 0 5',
         instruction: 'Putih melangkah: Lakukan Rokade pendek (O-O) untuk mengamankan Raja!',
         coachIntro:
           'Di pembukaan, 3 prinsip emasnya adalah: (1) Kuasai pusat, (2) Kembangkan Kuda & Gajah, dan (3) Segera Rokade. Geser Raja 2 petak ke arah Benteng h1.',
@@ -204,18 +204,19 @@ export const LESSONS: Lesson[] = [
       },
       {
         id: 'm2-s2',
-        title: 'Discovered Attack Memenangkan Perwira',
-        fen: '4k3/4r3/8/2q1B3/8/8/8/4R2K w - - 0 1',
-        instruction: 'Putih melangkah: Geser Gajah e5 ke d4 untuk menyerang Menteri c5 sekaligus membuka jalur serangan Benteng e1 ke e7!',
+        title: 'Discovered Check Memenangkan Menteri',
+        fen: '4k3/3p1ppp/8/2q1B3/8/8/5PPP/4R1K1 w - - 0 1',
+        instruction: 'Putih melangkah: Geser Gajah e5 ke d6 untuk membuka Skak Benteng e1 sekaligus menyerang Menteri c5!',
         coachIntro:
-          'Discovered Attack terjadi ketika kamu menggeser satu bidak dan membuka jalur serangan bidak lain di belakangnya (Benteng e1 menembus ke arah Benteng e7 & Raja e8).',
-        acceptedMoves: ['e5d4', 'e5f6', 'e5c3'],
+          'Discovered Check adalah salah satu senjata paling mematikan: saat Gajah e5 bergeser ke d6, Benteng e1 langsung memberi Skak ke Raja e8 sementara Gajah d6 membidik Menteri c5 dan mengawal petak e7.',
+        acceptedMoves: ['e5d6'],
         arrows: [
-          { from: 'e5', to: 'd4', color: 'green' },
-          { from: 'e1', to: 'e7', color: 'yellow' },
+          { from: 'e5', to: 'd6', color: 'green' },
+          { from: 'd6', to: 'c5', color: 'yellow' },
+          { from: 'e1', to: 'e8', color: 'red' },
         ],
-        successFeedback: 'Hebat! Dengan menggeser Gajah e5 sambil menyerang Menteri c5, Benteng e1 ikut menyerang Benteng e7 secara bersamaan!',
-        hintText: 'Geser Gajah e5 ke d4 untuk menyerang Menteri sekaligus membuka lajur e bagi Bentengmu.',
+        successFeedback: 'Brilian! Bd6+ membuka Skak Benteng e1 sekaligus menyerang Menteri c5. Jika Hitam menutup dengan Qe7, Rxe7+ tetap memenangkan Menteri!',
+        hintText: 'Geser Gajah e5 ke d6 (Bd6+) untuk menyerang Menteri c5 sambil membuka jalur Skak Benteng e1.',
       },
     ],
   },

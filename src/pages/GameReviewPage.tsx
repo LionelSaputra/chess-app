@@ -111,14 +111,18 @@ export function GameReviewPage({
   // Interactive sub-modes on top of the immutable mainline review:
   // 1) "Show Moves" (PV walkthrough)
   const [showPvIndex, setShowPvIndex] = useState<number | null>(null);
-  // 2) "What-If" free sideline exploration
+  // 2) "What-If" free sideline exploration (both sides movable, full undo stack, auto best-reply helper)
   const [whatIfState, setWhatIfState] = useState<{
     anchorPly: number;
-    fen: string;
-    movesSan: string[];
-    lastMove: { from: string; to: string } | null;
-    score: EngineScore;
-    feedback: CoachFeedback | null;
+    label: string;
+    history: {
+      fen: string;
+      san?: string;
+      lastMove: { from: string; to: string } | null;
+      score: EngineScore;
+      feedback: CoachFeedback | null;
+      bestReplyUci?: string;
+    }[];
     thinking: boolean;
   } | null>(null);
   // 3) "Retry Mistakes" drill
@@ -261,21 +265,26 @@ export function GameReviewPage({
       };
     }
 
-    // Mode B: What-If Free Exploration
+    // Mode B: What-If Free Exploration (always allows moving BOTH sides!)
     if (whatIfState) {
+      const top = whatIfState.history[whatIfState.history.length - 1];
+      const replyArrow: BoardArrow[] =
+        top.bestReplyUci && top.bestReplyUci.length >= 4 && (!top.feedback || top.feedback.arrows.length === 0)
+          ? [{ from: top.bestReplyUci.slice(0, 2), to: top.bestReplyUci.slice(2, 4), color: 'blue' }]
+          : [];
       return {
-        fen: whatIfState.fen,
-        lastMove: whatIfState.lastMove,
-        arrows: whatIfState.feedback?.arrows ?? [],
+        fen: top.fen,
+        lastMove: top.lastMove,
+        arrows: top.feedback?.arrows.length ? top.feedback.arrows : replyArrow,
         hintSquares: [],
         badge: null,
-        score: whatIfState.score,
+        score: top.score,
         interactive: true,
         allowedColor: 'both' as const,
       };
     }
 
-    // Mode C: Show Moves (PV Walkthrough)
+    // Mode C: Show Moves (PV Walkthrough — ALSO interactive so dragging any opponent/player piece enters What-If!)
     if (showPvIndex !== null && currentPlyData) {
       const c = new Chess(currentPlyData.fenBefore);
       const pv = currentPlyData.pvUci.slice(0, 6);
@@ -304,7 +313,7 @@ export function GameReviewPage({
         hintSquares: [],
         badge: null,
         score: currentPlyData.evalBefore,
-        interactive: false,
+        interactive: true,
         allowedColor: 'both' as const,
       };
     }
@@ -388,9 +397,10 @@ export function GameReviewPage({
       return true;
     }
 
-    // 2. What-If Free Exploration (off mainline — never mutates saved review!)
-    const baseFen = whatIfState ? whatIfState.fen : displayView.fen;
-    const baseScore = whatIfState ? whatIfState.score : displayView.score;
+    // 2. What-If Free Exploration (off mainline — never mutates saved review, supports moving BOTH sides!)
+    const baseTop = whatIfState ? whatIfState.history[whatIfState.history.length - 1] : null;
+    const baseFen = baseTop ? baseTop.fen : displayView.fen;
+    const baseScore = baseTop ? baseTop.score : displayView.score;
     const c = new Chess(baseFen);
     let moved;
     try {
@@ -404,8 +414,31 @@ export function GameReviewPage({
     playChessSound(c.inCheck() ? 'check' : moved.captured ? 'capture' : 'move', settings.soundEnabled);
 
     const anchorPly = whatIfState ? whatIfState.anchorPly : activePly;
-    const nextMoves = whatIfState ? [...whatIfState.movesSan, moved.san] : [moved.san];
+    const label = whatIfState
+      ? whatIfState.label
+      : showPvIndex !== null
+        ? 'Menguji Variasi Best Move'
+        : 'Eksplorasi "Bagaimana Jika?"';
     const fenAfter = c.fen();
+
+    const prevHistory = whatIfState
+      ? whatIfState.history
+      : [
+          {
+            fen: baseFen,
+            lastMove: displayView.lastMove,
+            score: baseScore,
+            feedback: currentPlyData?.coach ?? null,
+          },
+        ];
+
+    const newStep = {
+      fen: fenAfter,
+      san: moved.san,
+      lastMove: { from: moved.from, to: moved.to },
+      score: baseScore,
+      feedback: null as CoachFeedback | null,
+    };
 
     whatIfAbortRef.current?.abort();
     const ctrl = new AbortController();
@@ -414,11 +447,8 @@ export function GameReviewPage({
     setShowPvIndex(null);
     setWhatIfState({
       anchorPly,
-      fen: fenAfter,
-      movesSan: nextMoves,
-      lastMove: { from: moved.from, to: moved.to },
-      score: baseScore,
-      feedback: null,
+      label,
+      history: [...prevHistory, newStep],
       thinking: true,
     });
 
@@ -438,7 +468,7 @@ export function GameReviewPage({
       });
 
       const fb = explainMove({
-        ply: anchorPly + nextMoves.length,
+        ply: anchorPly + prevHistory.length,
         fenBefore: baseFen,
         fenAfter,
         playedUci: uci,
@@ -451,15 +481,142 @@ export function GameReviewPage({
         pvUci: beforeRes.lines[0]?.uciMoves,
       });
 
-      setWhatIfState((prev) =>
-        prev && prev.fen === fenAfter
-          ? { ...prev, score: afterRes.topScore, feedback: fb, thinking: false }
-          : prev,
-      );
+      setWhatIfState((prev) => {
+        if (!prev) return null;
+        const lastIdx = prev.history.length - 1;
+        if (prev.history[lastIdx]?.fen !== fenAfter) return prev;
+        const updated = [...prev.history];
+        updated[lastIdx] = {
+          ...updated[lastIdx],
+          score: afterRes.topScore,
+          feedback: fb,
+          bestReplyUci: afterRes.bestMove,
+        };
+        return { ...prev, history: updated, thinking: false };
+      });
     } catch {
       // Aborted by newer navigation
     }
     return true;
+  };
+
+  /** Launches What-If right after playing Stockfish's Best Move so the user can move opponent pieces to test why it works. */
+  const startTestBestMove = async () => {
+    if (!currentPlyData?.bestMoveUci) return;
+    whatIfAbortRef.current?.abort();
+    const ctrl = new AbortController();
+    whatIfAbortRef.current = ctrl;
+    setShowPvIndex(null);
+
+    const bestUci = currentPlyData.bestMoveUci;
+    const c = new Chess(currentPlyData.fenBefore);
+    const m = c.move({
+      from: bestUci.slice(0, 2),
+      to: bestUci.slice(2, 4),
+      promotion: bestUci[4] as PieceSymbol | undefined,
+    });
+    if (!m) return;
+
+    playChessSound(c.inCheck() ? 'check' : m.captured ? 'capture' : 'move', settings.soundEnabled);
+    const fenAfterBest = c.fen();
+    const oppTurnLabel = c.turn() === 'w' ? 'Putih' : 'Hitam';
+
+    setWhatIfState({
+      anchorPly: activePly,
+      label: `Menguji Best Move (${m.san})`,
+      history: [
+        {
+          fen: currentPlyData.fenBefore,
+          lastMove: null,
+          score: currentPlyData.evalBefore,
+          feedback: currentPlyData.coach,
+        },
+        {
+          fen: fenAfterBest,
+          san: m.san,
+          lastMove: { from: m.from, to: m.to },
+          score: currentPlyData.evalBefore,
+          feedback: {
+            headline: `Best Move ${m.san} Dijalankan — Sekarang Gerakkan ${oppTurnLabel}!`,
+            explanation: `Sekarang giliran ${oppTurnLabel}. Coba geser bidak ${oppTurnLabel} bebas di papan (atau tekan "Mainkan Balasan Terbaik") untuk melihat langsung kenapa ${m.san} sangat kuat dan sulit dibalas!`,
+            arrows: [{ from: m.from, to: m.to, color: 'green' }],
+            motifTags: ['Uji Best Move', 'Gerakkan Lawan'],
+            classification: 'best',
+          },
+        },
+      ],
+      thinking: true,
+    });
+
+    try {
+      const afterRes = await stockfishService.analyzePosition(fenAfterBest, {
+        depth: 11,
+        movetimeMs: 180,
+        signal: ctrl.signal,
+      });
+      if (ctrl.signal.aborted) return;
+      setWhatIfState((prev) => {
+        if (!prev) return null;
+        const lastIdx = prev.history.length - 1;
+        if (prev.history[lastIdx]?.fen !== fenAfterBest) return prev;
+        const updated = [...prev.history];
+        updated[lastIdx] = {
+          ...updated[lastIdx],
+          score: afterRes.topScore,
+          bestReplyUci: afterRes.bestMove,
+        };
+        return { ...prev, history: updated, thinking: false };
+      });
+    } catch {
+      // ignore
+    }
+  };
+
+  /** Launches What-If right after the played move and immediately plays the opponent's best punishing reply (or lets user move opponent). */
+  const playEngineReplyInWhatIf = async () => {
+    const baseTop = whatIfState ? whatIfState.history[whatIfState.history.length - 1] : null;
+    const targetFen = baseTop ? baseTop.fen : displayView.fen;
+    const temp = new Chess(targetFen);
+    if (temp.isGameOver()) return;
+
+    let moveUci = baseTop?.bestReplyUci;
+    if (!moveUci) {
+      whatIfAbortRef.current?.abort();
+      const ctrl = new AbortController();
+      whatIfAbortRef.current = ctrl;
+      if (whatIfState) setWhatIfState((p) => (p ? { ...p, thinking: true } : null));
+      try {
+        const res = await stockfishService.analyzePosition(targetFen, {
+          depth: 11,
+          movetimeMs: 180,
+          signal: ctrl.signal,
+        });
+        if (ctrl.signal.aborted) return;
+        moveUci = res.bestMove;
+      } catch {
+        return;
+      }
+    }
+    if (!moveUci || moveUci.length < 4) return;
+    await handleBoardMove(
+      moveUci.slice(0, 2),
+      moveUci.slice(2, 4),
+      moveUci[4] as 'q' | 'r' | 'b' | 'n' | undefined,
+    );
+  };
+
+  const undoWhatIfStep = () => {
+    if (!whatIfState) return;
+    whatIfAbortRef.current?.abort();
+    if (whatIfState.history.length <= 2) {
+      setWhatIfState(null);
+      return;
+    }
+    setWhatIfState({
+      ...whatIfState,
+      history: whatIfState.history.slice(0, -1),
+      thinking: false,
+    });
   };
 
   const startRetryMistakes = () => {
@@ -678,24 +835,52 @@ export function GameReviewPage({
           {/* Active Sub-mode Banner */}
           {(whatIfState || showPvIndex !== null || retryMode) && (
             <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-400/40 bg-amber-500/15 px-3.5 py-2 text-xs">
-              <div className="font-bold text-amber-200">
-                {retryMode
-                  ? `Mode Coba Ulang Kesalahan (${retryMode.cursor + 1}/${retryMode.mistakeIndices.length})`
-                  : whatIfState
-                    ? `Eksplorasi "Bagaimana Jika?" (${whatIfState.movesSan.join(' ')}) — Partai utama tetap aman`
-                    : `Lihat Garis Terbaik (Show Moves): langkah ${(showPvIndex ?? 0) + 1}/${Math.min(6, currentPlyData?.pvUci.length ?? 0)}`}
+              <div className="space-y-0.5">
+                <div className="font-bold text-amber-200">
+                  {retryMode
+                    ? `Mode Coba Ulang Kesalahan (${retryMode.cursor + 1}/${retryMode.mistakeIndices.length})`
+                    : whatIfState
+                      ? `${whatIfState.label} (${whatIfState.history
+                          .slice(1)
+                          .map((h) => h.san)
+                          .filter(Boolean)
+                          .join(' → ')})`
+                      : `Lihat Garis Terbaik (Show Moves): langkah ${(showPvIndex ?? 0) + 1}/${Math.min(6, currentPlyData?.pvUci.length ?? 0)}`}
+                </div>
+                {(whatIfState || showPvIndex !== null) && (
+                  <div className="text-[11px] text-amber-100/80">
+                    Giliran{' '}
+                    <strong>
+                      {displayView.fen.split(' ')[1] === 'w' ? 'Putih' : 'Hitam'}
+                      {displayView.fen.split(' ')[1] !== selectedGame.userColor ? ' (Bidak Lawan)' : ' (Bidak Kamu)'}
+                    </strong>{' '}
+                    — kamu bebas menggerakkan bidak di papan untuk uji variasi!
+                  </div>
+                )}
               </div>
-              <button
-                type="button"
-                onClick={() => {
-                  exitSubModes();
-                  setRetryMode(null);
-                }}
-                className="inline-flex items-center gap-1 rounded-md bg-[#161512] px-2.5 py-1 text-[11px] font-bold text-[#f0ece4] hover:bg-black"
-              >
-                <Undo2 className="h-3 w-3" />
-                Kembali ke Partai
-              </button>
+              <div className="flex items-center gap-1.5">
+                {whatIfState && (
+                  <button
+                    type="button"
+                    onClick={undoWhatIfStep}
+                    className="inline-flex items-center gap-1 rounded-md bg-[#262421] px-2.5 py-1 text-[11px] font-bold text-[#f0ece4] ring-1 ring-white/15 hover:bg-[#34312d]"
+                  >
+                    <ChevronLeft className="h-3 w-3" />
+                    Undo 1 Langkah
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => {
+                    exitSubModes();
+                    setRetryMode(null);
+                  }}
+                  className="inline-flex items-center gap-1 rounded-md bg-[#161512] px-2.5 py-1 text-[11px] font-bold text-[#f0ece4] hover:bg-black"
+                >
+                  <Undo2 className="h-3 w-3" />
+                  Kembali ke Partai
+                </button>
+              </div>
             </div>
           )}
 
@@ -798,8 +983,13 @@ export function GameReviewPage({
           )}
 
           {review && !whatIfState && !retryMode && (
-            <p className="text-center text-[11px] text-[#8d887e]">
-              Tips: Geser bidak mana saja langsung di papan untuk mencoba skenario <strong>"Bagaimana Jika?" (What-If)</strong> dengan analisis Coach live.
+            <p className="text-center text-[11px] text-[#a6a29a]">
+              Giliran saat ini:{' '}
+              <strong className="text-[#f0ece4]">
+                {displayView.fen.split(' ')[1] === 'w' ? 'Putih' : 'Hitam'}
+                {displayView.fen.split(' ')[1] !== selectedGame.userColor ? ' (Bidak Lawan)' : ' (Bidak Kamu)'}
+              </strong>{' '}
+              — klik atau geser bidaknya langsung di papan untuk menguji skenario <strong>What-If</strong>!
             </p>
           )}
         </div>
@@ -854,11 +1044,11 @@ export function GameReviewPage({
               </div>
             </div>
           ) : (
-            /* Coach Panel with Show Moves / What-If actions */
+            /* Coach Panel with Show Moves / What-If / Opponent Testing actions */
             <CoachPanel
               feedback={
                 whatIfState
-                  ? whatIfState.feedback
+                  ? whatIfState.history[whatIfState.history.length - 1]?.feedback ?? null
                   : currentPlyData
                     ? currentPlyData.coach
                     : review
@@ -873,61 +1063,110 @@ export function GameReviewPage({
               thinking={Boolean(whatIfState?.thinking)}
               subtitle={
                 whatIfState
-                  ? 'Analisis What-If'
+                  ? whatIfState.label
                   : showPvIndex !== null
-                    ? 'Show Moves (Garis Terbaik)'
+                    ? 'Show Moves (Bisa geser bidak lawan!)'
                     : currentPlyData
                       ? `Langkah ${Math.ceil(currentPlyData.ply / 2)}${currentPlyData.color === 'w' ? '.' : '...'} ${currentPlyData.san}`
                       : 'Ringkasan'
               }
             >
-              {currentPlyData && currentPlyData.pvUci.length > 0 && !whatIfState && (
+              {whatIfState ? (
                 <div className="flex flex-wrap items-center gap-2">
-                  {showPvIndex === null ? (
-                    <button
-                      type="button"
-                      onClick={() => setShowPvIndex(0)}
-                      className="inline-flex items-center gap-1.5 rounded-lg bg-[#81b64c]/20 px-3 py-1.5 text-xs font-bold text-[#a6d973] ring-1 ring-[#81b64c]/40 hover:bg-[#81b64c]/30"
-                    >
-                      <Play className="h-3.5 w-3.5" />
-                      Lihat Garis Terbaik (Show Moves)
-                    </button>
-                  ) : (
-                    <>
-                      <button
-                        type="button"
-                        disabled={showPvIndex <= 0}
-                        onClick={() => setShowPvIndex((i) => Math.max(0, (i ?? 0) - 1))}
-                        className="rounded-lg bg-[#34312d] px-2.5 py-1.5 text-xs font-bold text-[#f0ece4] disabled:opacity-40"
-                      >
-                        ← Mundur PV
-                      </button>
-                      <button
-                        type="button"
-                        disabled={showPvIndex + 1 >= Math.min(6, currentPlyData.pvUci.length)}
-                        onClick={() =>
-                          setShowPvIndex((i) =>
-                            Math.min(Math.min(6, currentPlyData.pvUci.length) - 1, (i ?? 0) + 1),
-                          )
-                        }
-                        className="rounded-lg bg-[#81b64c] px-3 py-1.5 text-xs font-extrabold text-[#161512] disabled:opacity-40"
-                      >
-                        Lanjut PV →
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setShowPvIndex(null)}
-                        className="rounded-lg px-2.5 py-1.5 text-xs text-[#a6a29a] hover:bg-white/5"
-                      >
-                        Tutup PV
-                      </button>
-                    </>
-                  )}
-                  <span className="inline-flex items-center gap-1 text-[11px] text-[#9c978d]">
-                    <Compass className="h-3 w-3" />
-                    Terbaik: <strong className="text-[#f0ece4]">{currentPlyData.bestMoveSan ?? currentPlyData.bestMoveUci}</strong>
-                  </span>
+                  <button
+                    type="button"
+                    disabled={whatIfState.thinking}
+                    onClick={() => void playEngineReplyInWhatIf()}
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-[#81b64c] px-3 py-1.5 text-xs font-extrabold text-[#161512] hover:bg-[#95c95e] disabled:opacity-40"
+                  >
+                    <Play className="h-3.5 w-3.5" />
+                    Mainkan Balasan Terbaik ({displayView.fen.split(' ')[1] === 'w' ? 'Putih' : 'Hitam'})
+                  </button>
+                  <button
+                    type="button"
+                    onClick={undoWhatIfStep}
+                    className="inline-flex items-center gap-1 rounded-lg bg-[#34312d] px-3 py-1.5 text-xs font-bold text-[#f0ece4] hover:bg-[#413d38]"
+                  >
+                    <ChevronLeft className="h-3.5 w-3.5" />
+                    Undo 1 Langkah
+                  </button>
+                  <button
+                    type="button"
+                    onClick={exitSubModes}
+                    className="rounded-lg px-2.5 py-1.5 text-xs text-[#a6a29a] hover:bg-white/5"
+                  >
+                    Kembali ke Partai
+                  </button>
                 </div>
+              ) : (
+                currentPlyData &&
+                currentPlyData.pvUci.length > 0 && (
+                  <div className="space-y-2">
+                    <div className="flex flex-wrap items-center gap-2">
+                      {showPvIndex === null ? (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => void startTestBestMove()}
+                            className="inline-flex items-center gap-1.5 rounded-lg bg-[#81b64c] px-3 py-1.5 text-xs font-extrabold text-[#161512] hover:bg-[#95c95e]"
+                          >
+                            <Sparkles className="h-3.5 w-3.5" />
+                            Uji Best Move ({currentPlyData.bestMoveSan ?? currentPlyData.bestMoveUci})
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => void playEngineReplyInWhatIf()}
+                            className="inline-flex items-center gap-1.5 rounded-lg bg-red-500/20 px-3 py-1.5 text-xs font-bold text-red-300 ring-1 ring-red-500/40 hover:bg-red-500/30"
+                          >
+                            <Play className="h-3.5 w-3.5" />
+                            Lihat Balasan Lawan
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setShowPvIndex(0)}
+                            className="inline-flex items-center gap-1.5 rounded-lg bg-[#34312d] px-3 py-1.5 text-xs font-bold text-[#d6d1c7] hover:bg-[#413d38]"
+                          >
+                            <Compass className="h-3.5 w-3.5 text-[#95c95e]" />
+                            Show Moves (PV)
+                          </button>
+                        </>
+                      ) : (
+                        <>
+                          <button
+                            type="button"
+                            disabled={showPvIndex <= 0}
+                            onClick={() => setShowPvIndex((i) => Math.max(0, (i ?? 0) - 1))}
+                            className="rounded-lg bg-[#34312d] px-2.5 py-1.5 text-xs font-bold text-[#f0ece4] disabled:opacity-40"
+                          >
+                            ← Mundur PV
+                          </button>
+                          <button
+                            type="button"
+                            disabled={showPvIndex + 1 >= Math.min(6, currentPlyData.pvUci.length)}
+                            onClick={() =>
+                              setShowPvIndex((i) =>
+                                Math.min(Math.min(6, currentPlyData.pvUci.length) - 1, (i ?? 0) + 1),
+                              )
+                            }
+                            className="rounded-lg bg-[#81b64c] px-3 py-1.5 text-xs font-extrabold text-[#161512] disabled:opacity-40"
+                          >
+                            Lanjut PV →
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setShowPvIndex(null)}
+                            className="rounded-lg px-2.5 py-1.5 text-xs text-[#a6a29a] hover:bg-white/5"
+                          >
+                            Tutup PV
+                          </button>
+                        </>
+                      )}
+                    </div>
+                    <div className="text-[11px] text-[#9c978d]">
+                      Langkah terbaik: <strong className="text-[#f0ece4]">{currentPlyData.bestMoveSan ?? currentPlyData.bestMoveUci}</strong> • Kamu bisa langsung menggerakkan bidak lawan di papan kapan saja.
+                    </div>
+                  </div>
+                )
               )}
             </CoachPanel>
           )}
