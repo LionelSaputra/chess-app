@@ -1,0 +1,9 @@
+{
+  "name": "CaturCoach — Belajar Catur Pemula–Pro",
+  "short_name": "CaturCoach",
+  "description": "Aplikasi belajar catur interaktif Pemula hingga Pro dengan Game Review & Coach Hybrid",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#161512",
+  "theme_color": "#161512"
+}
