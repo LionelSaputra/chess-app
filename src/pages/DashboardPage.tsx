@@ -9,8 +9,9 @@ import {
   Swords,
   Trophy,
 } from 'lucide-react';
-import type { NavTab, SavedGame, UserProgress } from '../types/chess';
+import type { NavTab, PuzzleTheme, SavedGame, UserProgress } from '../types/chess';
 import { getPlayerTierLabel } from '../storage/repository';
+import { PersonalInsightsCard } from '../components/PersonalInsightsCard';
 
 interface DashboardPageProps {
   progress: UserProgress;
@@ -18,7 +19,7 @@ interface DashboardPageProps {
   totalLessons: number;
   totalOpenings: number;
   totalEndgames: number;
-  onNavigate: (tab: NavTab) => void;
+  onNavigate: (tab: NavTab, puzzleTheme?: PuzzleTheme) => void;
   onReviewGame: (gameId: string) => void;
 }
 
@@ -152,6 +153,9 @@ export function DashboardPage({
           </div>
         </div>
       </section>
+
+      {/* Personal Coach Insights (Cross-Game Analysis) */}
+      <PersonalInsightsCard games={games} onAction={onNavigate} />
 
       {/* 6 Pillars Grid */}
       <section>

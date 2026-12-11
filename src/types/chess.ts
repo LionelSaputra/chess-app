@@ -189,10 +189,12 @@ export interface UserProgress {
   lastActiveDate: string;
   puzzleRating: number;
   puzzlesSolved: number;
+  bestPuzzleStreak: number;
   solvedPuzzleIds: string[];
   completedLessonIds: string[];
   drilledOpeningIds: string[];
   openingMistakes: Record<string, number>;
+  openingReviewDue: Record<string, number>;
   completedEndgameIds: string[];
   botRecords: Record<string, { wins: number; draws: number; losses: number }>;
   challengeRating: number;

@@ -28,6 +28,7 @@ import { matchOpeningBook } from '../data/ecoBook';
 import { ChessBoard } from '../components/ChessBoard';
 import { EvalBar } from '../components/EvalBar';
 import { CoachPanel } from '../components/CoachPanel';
+import { AiCoachBox } from '../components/AiCoachBox';
 import { explainMove, isTacticalSacrifice, uciToSan } from '../engine/coachEngine';
 import { classifyMove } from '../engine/moveClassifier';
 import { stockfishService } from '../engine/stockfishWorker';
@@ -38,6 +39,7 @@ interface PlayBotPageProps {
   progress: UserProgress;
   onGameSaved: (game: SavedGame, challengeDelta?: number) => void;
   onOpenReview: (gameId: string) => void;
+  onOpenSettings: () => void;
 }
 
 type TimePreset = 'none' | '10+0' | '15+10';
@@ -55,7 +57,13 @@ function formatClock(sec: number): string {
   return `${m}:${String(rem).padStart(2, '0')}`;
 }
 
-export function PlayBotPage({ settings, progress, onGameSaved, onOpenReview }: PlayBotPageProps) {
+export function PlayBotPage({
+  settings,
+  progress,
+  onGameSaved,
+  onOpenReview,
+  onOpenSettings,
+}: PlayBotPageProps) {
   const [selectedBot, setSelectedBot] = useState<BotProfile>(BOT_PROFILES[1]);
   const [mode, setMode] = useState<PlayMode>('coach');
   const [colorChoice, setColorChoice] = useState<'w' | 'b' | 'random'>('w');
@@ -831,6 +839,18 @@ export function PlayBotPage({ settings, progress, onGameSaved, onOpenReview }: P
                 Evaluasi, Hint, dan Undo dinonaktifkan selama pertandingan. Selesaikan partai untuk melihat analisis lengkap & akurasimu di Game Review!
               </p>
             </div>
+          )}
+
+          {mode === 'coach' && (
+            <AiCoachBox
+              context={{
+                fen,
+                playedSan: movesSan[movesSan.length - 1],
+                evalAfter: liveScore,
+                deterministicFeedback: coachFeedback,
+              }}
+              onOpenSettings={onOpenSettings}
+            />
           )}
 
           {/* Move List */}

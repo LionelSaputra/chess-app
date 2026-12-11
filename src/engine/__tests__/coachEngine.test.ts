@@ -1,6 +1,12 @@
 import { Chess } from 'chess.js';
 import { describe, expect, it } from 'vitest';
-import { analyzeMoveMotifs, explainMove, findHangingPieces, isTacticalSacrifice } from '../coachEngine';
+import {
+  analyzeMoveMotifs,
+  explainMove,
+  findHangingPieces,
+  hasBackRankWeakness,
+  isTacticalSacrifice,
+} from '../coachEngine';
 
 describe('DeterministicCoachEngine', () => {
   it('detects a Knight Fork attacking Queen and Rook', () => {
@@ -50,5 +56,31 @@ describe('DeterministicCoachEngine', () => {
   it('detects tactical sacrifice when sacrificing a Bishop on f7', () => {
     const fen = 'r1bqk2r/pppp1ppp/2n2n2/2b1p3/2B1P3/3P1N2/PPP2PPP/RNBQK2R w KQkq - 0 5';
     expect(isTacticalSacrifice(fen, 'c4f7')).toBe(true);
+  });
+
+  it('detects Discovered Check, Knight Outpost, Passed Pawn, Rook on Open File, and Back-Rank Weakness', () => {
+    // Discovered Check: Bd6+ reveals Re1 check on Ke8
+    const discFen = '4k3/3p1ppp/8/2q1B3/8/8/5PPP/4R1K1 w - - 0 1';
+    const disc = analyzeMoveMotifs(discFen, 'e5d6', 20);
+    expect(disc.tags).toContain('Discovered Check');
+
+    // Knight Outpost on d5 defended by e4 pawn, no c/e black pawns ahead
+    const outpostFen = 'r2q1rk1/pp2bppp/3p1n2/4p3/4P3/2N5/PPP2PPP/R2Q1RK1 w - - 0 12';
+    const out = analyzeMoveMotifs(outpostFen, 'c3d5', 23);
+    expect(out.tags).toContain('Outpost');
+
+    // Passed Pawn pushed to a6 with no enemy a/b pawns ahead
+    const passedFen = '6k1/5ppp/8/P7/8/8/5PPP/6K1 w - - 0 30';
+    const passed = analyzeMoveMotifs(passedFen, 'a5a6', 59);
+    expect(passed.tags).toContain('Passed Pawn');
+
+    // Rook moved to completely open e-file
+    const openFileFen = 'r4rk1/ppp2ppp/8/8/8/8/PPP2PPP/R4RK1 w - - 0 15';
+    const openFile = analyzeMoveMotifs(openFileFen, 'f1e1', 29);
+    expect(openFile.tags).toContain('Open File');
+
+    // Back-rank weakness detection
+    const backRankChess = new Chess('6k1/5ppp/8/8/8/8/5PPP/3R2K1 w - - 0 1');
+    expect(hasBackRankWeakness(backRankChess, 'b')).toBe('g8');
   });
 });

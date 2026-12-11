@@ -104,7 +104,7 @@ describe('Stockfish 19 Tactical Soundness Audit', () => {
   });
 
   it(
-    'verifies all 45 local puzzles are tactically winning against Stockfish best defense',
+    'verifies all 80 local puzzles are tactically winning against Stockfish best defense',
     async () => {
       const failures: string[] = [];
 
@@ -153,7 +153,7 @@ describe('Stockfish 19 Tactical Soundness Audit', () => {
   );
 
   it(
-    'verifies all 12 curriculum lessons have tactically sound accepted moves (no blunders)',
+    'verifies all 24 curriculum lessons have tactically sound accepted moves (no blunders)',
     async () => {
       const failures: string[] = [];
 

@@ -8,8 +8,8 @@ import { ECO_BOOK } from '../ecoBook';
 import { fetchDailyPuzzle } from '../../services/lichessPuzzle';
 
 describe('Mechanical Chess Content Validation', () => {
-  it('verifies all 12 curriculum lessons have valid FENs and legal accepted moves', () => {
-    expect(LESSONS.length).toBe(12);
+  it('verifies all 24 curriculum lessons have valid FENs and legal accepted moves', () => {
+    expect(LESSONS.length).toBe(24);
     for (const lesson of LESSONS) {
       expect(lesson.steps.length).toBeGreaterThan(0);
       for (const step of lesson.steps) {
@@ -26,8 +26,8 @@ describe('Mechanical Chess Content Validation', () => {
     }
   });
 
-  it('verifies all 45 local puzzles have legal move sequences and mate puzzles truly end in checkmate', () => {
-    expect(LOCAL_PUZZLES.length).toBe(45);
+  it('verifies all 80 local puzzles have legal move sequences and mate puzzles truly end in checkmate', () => {
+    expect(LOCAL_PUZZLES.length).toBe(80);
     for (const pz of LOCAL_PUZZLES) {
       const c = new Chess(pz.fen);
       expect(pz.movesUci.length, `Puzzle ${pz.id} has moves`).toBeGreaterThan(0);
@@ -45,8 +45,8 @@ describe('Mechanical Chess Content Validation', () => {
     }
   });
 
-  it('verifies all 8 openings have legal UCI lines matching their documented SAN labels', () => {
-    expect(OPENINGS.length).toBe(8);
+  it('verifies all 16 openings have legal UCI lines matching their documented SAN labels', () => {
+    expect(OPENINGS.length).toBe(16);
     for (const op of OPENINGS) {
       const c = new Chess();
       for (const node of op.line) {
@@ -61,8 +61,8 @@ describe('Mechanical Chess Content Validation', () => {
     }
   });
 
-  it('verifies all 8 endgames have valid FENs matching userColor to move', () => {
-    expect(ENDGAMES.length).toBe(8);
+  it('verifies all 14 endgames have valid FENs matching userColor to move', () => {
+    expect(ENDGAMES.length).toBe(14);
     for (const eg of ENDGAMES) {
       const c = new Chess(eg.fen);
       expect(c.turn(), `Endgame ${eg.id} turn mismatch`).toBe(eg.userColor);

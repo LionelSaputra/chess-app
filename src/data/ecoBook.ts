@@ -10,6 +10,7 @@ export const ECO_BOOK: EcoEntry[] = [
   { eco: 'C55', name: 'Two Knights Defense', uci: ['e2e4', 'e7e5', 'g1f3', 'b8c6', 'f1c4', 'g8f6', 'd2d3', 'f8c5'] },
   { eco: 'C60', name: 'Ruy Lopez (Spanish Game)', uci: ['e2e4', 'e7e5', 'g1f3', 'b8c6', 'f1b5', 'a7a6', 'b5a4', 'g8f6', 'e1g1', 'f8e7'] },
   { eco: 'C45', name: 'Scotch Game', uci: ['e2e4', 'e7e5', 'g1f3', 'b8c6', 'd2d4', 'e5d4', 'f3d4', 'g8f6'] },
+  { eco: 'C25', name: 'Vienna Game', uci: ['e2e4', 'e7e5', 'b1c3', 'g8f6', 'f2f4', 'd7d5', 'f4e5', 'f6e4'] },
   { eco: 'C42', name: "Petrov's Defense", uci: ['e2e4', 'e7e5', 'g1f3', 'g8f6', 'f3e5', 'd7d6', 'e5f3', 'f6e4'] },
   { eco: 'B20', name: 'Sicilian Defense', uci: ['e2e4', 'c7c5', 'g1f3', 'd7d6', 'd2d4', 'c5d4', 'f3d4', 'g8f6', 'b1c3', 'a7a6'] },
   { eco: 'B30', name: 'Sicilian Rossolimo / Classical', uci: ['e2e4', 'c7c5', 'g1f3', 'b8c6', 'd2d4', 'c5d4', 'f3d4', 'g8f6'] },
@@ -26,6 +27,7 @@ export const ECO_BOOK: EcoEntry[] = [
   { eco: 'D00', name: 'London System vs Nf6', uci: ['d2d4', 'g8f6', 'c1f4', 'd7d5', 'e2e3', 'c7c5', 'c2c3', 'b8c6'] },
   { eco: 'E60', name: "King's Indian Defense", uci: ['d2d4', 'g8f6', 'c2c4', 'g7g6', 'b1c3', 'f8g7', 'e2e4', 'd7d6', 'g1f3', 'e8g8'] },
   { eco: 'E20', name: 'Nimzo-Indian Defense', uci: ['d2d4', 'g8f6', 'c2c4', 'e7e6', 'b1c3', 'f8b4', 'e2e3', 'e8g8'] },
+  { eco: 'E00', name: 'Catalan Opening', uci: ['d2d4', 'g8f6', 'c2c4', 'e7e6', 'g2g3', 'd7d5', 'f1g2', 'f8e7', 'g1f3', 'e8g8'] },
   { eco: 'A10', name: 'English Opening', uci: ['c2c4', 'e7e5', 'b1c3', 'g8f6', 'g1f3', 'b8c6', 'g2g3', 'f8b4'] },
   { eco: 'A04', name: 'Réti Opening', uci: ['g1f3', 'd7d5', 'c2c4', 'e7e6', 'g2g3', 'g8f6', 'f1g2', 'f8e7'] },
 ];

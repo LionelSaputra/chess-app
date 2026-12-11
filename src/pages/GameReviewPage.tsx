@@ -22,8 +22,10 @@ import type {
   EngineScore,
   GameReviewData,
   MoveClassification,
+  NavTab,
   PieceColor,
   PlyAnalysis,
+  PuzzleTheme,
   SavedGame,
   UserSettings,
 } from '../types/chess';
@@ -31,6 +33,8 @@ import { ChessBoard } from '../components/ChessBoard';
 import { EvalBar } from '../components/EvalBar';
 import { EvalChart } from '../components/EvalChart';
 import { CoachPanel } from '../components/CoachPanel';
+import { AiCoachBox } from '../components/AiCoachBox';
+import { PersonalInsightsCard } from '../components/PersonalInsightsCard';
 import { explainMove } from '../engine/coachEngine';
 import { reviewSavedGame, type ReviewProgress } from '../engine/gameReviewer';
 import { CLASSIFICATION_META, classifyMove } from '../engine/moveClassifier';
@@ -45,6 +49,8 @@ interface GameReviewPageProps {
   onSaveDemoGame: (demo: SavedGame) => Promise<void>;
   onDeleteGame: (gameId: string) => Promise<void>;
   onClearInitialId: () => void;
+  onOpenSettings: () => void;
+  onNavigate: (tab: NavTab, puzzleTheme?: PuzzleTheme) => void;
 }
 
 const SUMMARY_CATS: MoveClassification[] = [
@@ -101,6 +107,8 @@ export function GameReviewPage({
   onSaveDemoGame,
   onDeleteGame,
   onClearInitialId,
+  onOpenSettings,
+  onNavigate,
 }: GameReviewPageProps) {
   const [selectedId, setSelectedId] = useState<string | null>(initialGameId);
   const [analyzing, setAnalyzing] = useState(false);
@@ -678,6 +686,8 @@ export function GameReviewPage({
           </button>
         </div>
 
+        <PersonalInsightsCard games={games} onAction={onNavigate} />
+
         {games.length === 0 ? (
           <div className="rounded-2xl border border-white/10 bg-[#262421] p-10 text-center">
             <SearchCheck className="mx-auto h-10 w-10 text-[#81b64c]" />
@@ -1169,6 +1179,41 @@ export function GameReviewPage({
                 )
               )}
             </CoachPanel>
+          )}
+
+          {review && !retryMode && (
+            <AiCoachBox
+              context={
+                whatIfState
+                  ? {
+                      fen: displayView.fen,
+                      fenBefore:
+                        whatIfState.history.length >= 2
+                          ? whatIfState.history[whatIfState.history.length - 2].fen
+                          : displayView.fen,
+                      playedSan: whatIfState.history[whatIfState.history.length - 1]?.san,
+                      evalAfter: displayView.score,
+                      bestMoveUci: whatIfState.history[whatIfState.history.length - 1]?.bestReplyUci,
+                      deterministicFeedback:
+                        whatIfState.history[whatIfState.history.length - 1]?.feedback ?? null,
+                    }
+                  : currentPlyData
+                    ? {
+                        fen: currentPlyData.fenAfter,
+                        fenBefore: currentPlyData.fenBefore,
+                        playedSan: currentPlyData.san,
+                        classification: currentPlyData.classification,
+                        evalBefore: currentPlyData.evalBefore,
+                        evalAfter: currentPlyData.evalAfter,
+                        bestMoveUci: currentPlyData.bestMoveUci,
+                        bestMoveSan: currentPlyData.bestMoveSan,
+                        pvUci: currentPlyData.pvUci,
+                        deterministicFeedback: currentPlyData.coach,
+                      }
+                    : null
+              }
+              onOpenSettings={onOpenSettings}
+            />
           )}
 
           {/* Accuracy & Classification Breakdown */}

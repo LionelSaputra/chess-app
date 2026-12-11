@@ -73,7 +73,7 @@ export function EndgamesPage({ progress, settings, onCompleteEndgame }: Endgames
         <div>
           <h1 className="text-2xl font-extrabold text-[#f0ece4]">Endgame Trainer</h1>
           <p className="mt-1 text-sm text-[#a6a29a]">
-            Praktikkan 8 teknik endgame terpenting dari Pemula hingga Pro secara langsung melawan Stockfish dengan panduan prinsip dari Coach.
+            Praktikkan {ENDGAMES.length} teknik endgame terpenting dari Pemula hingga Pro secara langsung melawan Stockfish dengan panduan prinsip dari Coach.
           </p>
         </div>
 

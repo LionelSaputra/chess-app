@@ -137,12 +137,93 @@ export const LESSONS: Lesson[] = [
       },
     ],
   },
+  {
+    id: 'pemula-4-menjaga-bidak',
+    tier: 'pemula',
+    order: 4,
+    title: 'Menjaga Bidak & Menghindari Pertukaran Rugi',
+    subtitle: 'Pelajari kapan harus menyelamatkan perwira terserang dan kapan harus melindunginya.',
+    estimatedMin: 5,
+    concepts: ['Piece Safety', 'Defense', 'Tempo'],
+    steps: [
+      {
+        id: 'p4-s1',
+        title: 'Selamatkan Kuda dari Serangan Pion',
+        fen: 'r1bqkbnr/p1pp1ppp/2n5/4p3/1p2P3/2N2N2/PPPP1PPP/R1BQKB1R w KQkq - 0 4',
+        instruction: 'Putih melangkah: Pion b4 menyerang Kudamu di c3! Pindahkan Kuda ke petak pusat yang aman dan aktif (d5).',
+        coachIntro:
+          'Pion (1 poin) yang menyerang Kuda (3 poin) adalah ancaman nyata. Jangan biarkan perwira bernilai tinggi dimakan pion — selamatkan ke petak aktif!',
+        acceptedMoves: ['c3d5'],
+        arrows: [{ from: 'c3', to: 'd5', color: 'green' }],
+        successFeedback: 'Cerdas! Nd5 bukan hanya menyelamatkan Kuda dari pion b4, tetapi juga menempatkannya tepat di jantung papan!',
+        hintText: 'Lompatkan Kuda c3 ke petak pusat d5.',
+      },
+      {
+        id: 'p4-s2',
+        title: 'Lindungi Pion Pusat Sambil Berkembang',
+        fen: 'r1bqkb1r/pppp1ppp/2n2n2/4p3/4P3/5N2/PPPP1PPP/RNBQKB1R w KQkq - 2 3',
+        instruction: 'Putih melangkah: Kuda f6 menyerang pion e4 milikmu! Lindungi e4 sekaligus mengembangkan perwira (Nc3 atau d3).',
+        coachIntro:
+          'Cara terbaik bertahan di catur adalah bertahan sambil berkembang (mengeluarkan perwira baru) sehingga kamu tidak kehilangan tempo.',
+        acceptedMoves: ['b1c3', 'd2d3', 'f1b5'],
+        arrows: [{ from: 'b1', to: 'c3', color: 'green' }],
+        successFeedback: 'Tepat! Nc3 melindungi pion e4 secara alami sambil mengaktifkan Kuda keduanya di pembukaan.',
+        hintText: 'Kembangkan Kuda b1 ke c3 untuk menjaga e4.',
+      },
+    ],
+  },
+  {
+    id: 'pemula-5-hindari-stalemate',
+    tier: 'pemula',
+    order: 5,
+    title: 'Menghindari Stalemate (Pat) di Posisi Menang',
+    subtitle: 'Jangan sampai keunggulan Menteri penuh berubah menjadi seri karena Raja lawan kehabisan langkah legal!',
+    estimatedMin: 4,
+    concepts: ['Stalemate', 'Checkmate', 'Endgame Basics'],
+    steps: [
+      {
+        id: 'p5-s1',
+        title: 'Selesaikan Skakmat Tanpa Terjebak Pat',
+        fen: '7k/5K2/3Q4/8/8/8/8/8 w - - 0 1',
+        instruction: 'Putih melangkah: Hati-hati! Qg6 akan menyebabkan Stalemate (Seri). Mainkan langkah Skakmat langsung dengan Menteri!',
+        coachIntro:
+          'Stalemate terjadi jika lawan TIDAK sedang skak tetapi tidak punya langkah legal satu pun. Saat unggul jauh, selalu cek apakah langkahmu memberi Skak atau menyisakan petak kabur.',
+        acceptedMoves: ['d6h6', 'd6f8', 'd6f6', 'd6b8', 'd6d8'],
+        arrows: [{ from: 'd6', to: 'h6', color: 'green' }],
+        successFeedback: 'Sempurna! Qh6# (atau skak paksa lainnya) langsung menang bersih tanpa memberi peluang Stalemate.',
+        hintText: 'Geser Menteri d6 ke h6 untuk langsung Skakmat!',
+      },
+    ],
+  },
+  {
+    id: 'pemula-6-en-passant-struktur',
+    tier: 'pemula',
+    order: 6,
+    title: 'Aturan En Passant & Struktur Pion',
+    subtitle: 'Kuasai aturan penangkapan khusus En Passant agar tidak pernah terlewat di partai nyata.',
+    estimatedMin: 4,
+    concepts: ['En Passant', 'Passed Pawn', 'Special Rules'],
+    steps: [
+      {
+        id: 'p6-s1',
+        title: 'Tangkap Pion Lewat En Passant',
+        fen: '4k3/ppp2ppp/8/3pP3/8/8/PPP2PPP/4K3 w - d6 0 1',
+        instruction: 'Putih melangkah: Hitam baru saja memajukan pion 2 langkah dari d7 ke d5. Tangkap pion d5 secara En Passant ke d6!',
+        coachIntro:
+          'En Passant hanya berlaku TEPAT satu giliran setelah pion lawan maju 2 petak melewati petak serang pionmu. Pindahkan pion e5 secara diagonal ke petak kosong d6.',
+        acceptedMoves: ['e5d6'],
+        arrows: [{ from: 'e5', to: 'd6', color: 'green' }],
+        successFeedback: 'Tepat sekali! exd6 e.p. menangkap pion d5 sekaligus menciptakan pion bebas (Passed Pawn) yang berbahaya.',
+        hintText: 'Geser pion e5 secara diagonal ke petak d6.',
+      },
+    ],
+  },
 
   // ======================== TIER 2: MENENGAH ========================
   {
     id: 'menengah-1-fork-pin',
     tier: 'menengah',
-    order: 4,
+    order: 7,
     title: 'Taktik Inti: Fork & Pin',
     subtitle: 'Dua senjata taktik paling mematikan untuk memenangkan perwira di setiap level.',
     estimatedMin: 6,
@@ -181,7 +262,7 @@ export const LESSONS: Lesson[] = [
   {
     id: 'menengah-2-skewer-discovery',
     tier: 'menengah',
-    order: 5,
+    order: 8,
     title: 'Skewer & Discovered Attack',
     subtitle: 'Serang bidak paling berharga di depan untuk merebut bidak di belakangnya, dan buka serangan tersembunyi.',
     estimatedMin: 6,
@@ -223,7 +304,7 @@ export const LESSONS: Lesson[] = [
   {
     id: 'menengah-3-menghukum-raja-tengah',
     tier: 'menengah',
-    order: 6,
+    order: 9,
     title: 'Menghukum Raja yang Belum Rokade',
     subtitle: 'Buka lajur tengah ketika Raja lawan tertinggal di pusat papan.',
     estimatedMin: 5,
@@ -243,12 +324,91 @@ export const LESSONS: Lesson[] = [
       },
     ],
   },
+  {
+    id: 'menengah-4-double-attack',
+    tier: 'menengah',
+    order: 10,
+    title: 'Serangan Ganda Menteri (Double Attack)',
+    subtitle: 'Manfaatkan mobilitas Menteri di 8 arah untuk menyerang Raja dan bidak tak terjaga sekaligus.',
+    estimatedMin: 5,
+    concepts: ['Double Attack', 'Queen Fork', 'Loose Piece'],
+    steps: [
+      {
+        id: 'm4-s1',
+        title: 'Skak + Ancam Gajah Tak Terjaga',
+        fen: '4k3/1pp2ppp/8/b7/3Q4/8/PPP2PPP/2B3K1 w - - 0 1',
+        instruction: 'Putih melangkah: Gajah Hitam di a5 tidak dijaga dan Raja di e8 terbuka! Cari petak Menteri yang memberi Skak sekaligus menyerang a5.',
+        coachIntro:
+          'Menteri adalah ahli Double Attack. Cari titik temu antara garis Raja lawan (lajur e) dan baris bidak yang tak terjaga (baris ke-5).',
+        acceptedMoves: ['d4e5'],
+        arrows: [
+          { from: 'd4', to: 'e5', color: 'green' },
+          { from: 'e5', to: 'e8', color: 'red' },
+          { from: 'e5', to: 'a5', color: 'yellow' },
+        ],
+        successFeedback: 'Brilian! Qe5+ menyerang Raja e8 dan Gajah a5 secara bersamaan — langkah berikutnya Qxa5 menang perwira bersih!',
+        hintText: 'Geser Menteri dari d4 ke e5 (Qe5+).',
+      },
+    ],
+  },
+  {
+    id: 'menengah-5-removing-defender',
+    tier: 'menengah',
+    order: 11,
+    title: 'Menghilangkan Penjaga (Removing the Defender)',
+    subtitle: 'Singkirkan bidak tunggal lawan yang memikul tugas menjaga perwira berharga.',
+    estimatedMin: 6,
+    concepts: ['Removing the Defender', 'Capture', 'Tactics'],
+    steps: [
+      {
+        id: 'm5-s1',
+        title: 'Singkirkan Kuda Penjaga Benteng d8',
+        fen: '3r2k1/5npp/8/8/2B5/8/5PPP/3R2K1 w - - 0 1',
+        instruction: 'Putih melangkah: Kuda f7 adalah satu-satunya penjaga Benteng d8. Singkirkan Kuda itu dengan tempo Skak!',
+        coachIntro:
+          'Selalu cek siapa yang menjaga bidak incaranmu. Jika penjaganya bisa ditangkap dengan Skak atau ancaman lebih besar, target utamanya langsung runtuh!',
+        acceptedMoves: ['c4f7'],
+        arrows: [
+          { from: 'c4', to: 'f7', color: 'green' },
+          { from: 'd1', to: 'd8', color: 'yellow' },
+        ],
+        successFeedback: 'Mantap! Bxf7+ langsung melenyapkan penjaga d8 dengan tempo Skak, sehingga langkah berikutnya Rxd8 memenangkan Benteng penuh!',
+        hintText: 'Tangkap Kuda f7 menggunakan Gajah c4 (Bxf7+).',
+      },
+    ],
+  },
+  {
+    id: 'menengah-6-baris-ketujuh',
+    tier: 'menengah',
+    order: 12,
+    title: 'Dominasi Benteng di Baris ke-7 (7th Rank)',
+    subtitle: 'Infiltrasi Benteng ke baris ke-7 melumpuhkan Raja lawan dan menyapu pion-pion pangkalnya.',
+    estimatedMin: 5,
+    concepts: ['7th Rank', 'Open File', 'Rook Activity'],
+    steps: [
+      {
+        id: 'm6-s1',
+        title: 'Infiltrasi Benteng ke d7',
+        fen: '2r3k1/1p3ppp/p7/8/8/7P/PP3PP1/3R2K1 w - - 0 1',
+        instruction: 'Putih melangkah: Lajur d terbuka penuh! Masukkan Bentengmu ke baris ke-7 (d7) untuk menyerang pion b7 dan mengunci Raja Hitam.',
+        coachIntro:
+          'Para Grandmaster menyebut Benteng di baris ke-7 sebagai "Pig on the 7th" karena ia menyerang pion-pion belum maju sekaligus memotong Raja lawan di baris ke-8.',
+        acceptedMoves: ['d1d7'],
+        arrows: [
+          { from: 'd1', to: 'd7', color: 'green' },
+          { from: 'd7', to: 'b7', color: 'yellow' },
+        ],
+        successFeedback: 'Sempurna! Rd7 langsung menekan b7, memaksa Benteng Hitam pasif bertahan, dan memberi Putih inisiatif besar.',
+        hintText: 'Dorong Benteng d1 lurus ke d7.',
+      },
+    ],
+  },
 
   // ======================== TIER 3: MAHIR ========================
   {
     id: 'mahir-1-deflection-decoy',
     tier: 'mahir',
-    order: 7,
+    order: 13,
     title: 'Taktik Lanjutan: Deflection & Decoy',
     subtitle: 'Alihkan bidak penjaga lawan (Overloaded Piece) agar pertahanannya runtuh seketika.',
     estimatedMin: 6,
@@ -283,7 +443,7 @@ export const LESSONS: Lesson[] = [
   {
     id: 'mahir-2-outpost',
     tier: 'mahir',
-    order: 8,
+    order: 14,
     title: 'Outpost Kuda & Dominasi Petak Lemah',
     subtitle: 'Kuasai petak kuat yang tak bisa lagi diserang pion lawan untuk melumpuhkan posisi musuh.',
     estimatedMin: 6,
@@ -306,7 +466,7 @@ export const LESSONS: Lesson[] = [
   {
     id: 'mahir-3-greek-gift',
     tier: 'mahir',
-    order: 9,
+    order: 15,
     title: 'Serangan Sayap Raja: Greek Gift (Bxh7+)',
     subtitle: 'Pola pengorbanan Gajah klasik di h7 untuk merobek benteng pertahanan Raja yang sudah rokade.',
     estimatedMin: 7,
@@ -341,12 +501,87 @@ export const LESSONS: Lesson[] = [
       },
     ],
   },
+  {
+    id: 'mahir-4-zwischenzug',
+    tier: 'mahir',
+    order: 16,
+    title: 'Zwischenzug (Langkah Antara)',
+    subtitle: 'Jangan otomatis membalas pertukaran — sisipkan langkah pemaksa terlebih dahulu untuk mengubah kalkulasi!',
+    estimatedMin: 6,
+    concepts: ['Zwischenzug', 'In-Between Move', 'Calculation'],
+    steps: [
+      {
+        id: 'mh4-s1',
+        title: 'Sisipkan Skak Rxe8+ Sebelum Memakan Menteri',
+        fen: '4r1k1/5pp1/7p/3q4/8/1B6/5PPP/3QR1K1 w - - 0 1',
+        instruction: 'Putih melangkah: Jika langsung Bxd5, Hitam membalas Rxe1+! Sisipkan langkah antara (Zwischenzug) dengan Skak terlebih dahulu!',
+        coachIntro:
+          'Zwischenzug (In-Between Move) berarti menyisipkan ancaman lebih besar (biasanya Skak) sebelum melakukan penangkapan yang diharapkan lawan.',
+        acceptedMoves: ['e1e8'],
+        arrows: [
+          { from: 'e1', to: 'e8', color: 'green' },
+          { from: 'b3', to: 'd5', color: 'yellow' },
+        ],
+        successFeedback: 'Luar biasa! Rxe8+ menyingkirkan Benteng lawan dengan tempo Skak terlebih dahulu, baru kemudian Bxd5 menang Menteri bersih!',
+        hintText: 'Tangkap Benteng e8 dengan Benteng e1 (Rxe8+) sebelum memakan Menteri d5.',
+      },
+    ],
+  },
+  {
+    id: 'mahir-5-good-bad-bishop',
+    tier: 'mahir',
+    order: 17,
+    title: 'Gajah Baik vs Gajah Buruk (Good vs Bad Bishop)',
+    subtitle: 'Tukar Gajah yang terhalang pionmu sendiri dengan Gajah aktif milik lawan.',
+    estimatedMin: 6,
+    concepts: ['Bad Bishop', 'Piece Trade', 'Positional Strategy'],
+    steps: [
+      {
+        id: 'mh5-s1',
+        title: 'Tukar Gajah Buruk c1 di Diagonal a3–f8',
+        fen: '2rq1rk1/pb2bppp/1pn1pn2/3p4/3P4/1P2PN2/P3BPPP/RNBQ1RK1 w - - 0 11',
+        instruction: 'Putih melangkah: Pion-pionmu di d4 dan e3 menghalangi Gajah gelap c1. Tawarkan pertukaran Gajah burukmu lewat Ba3!',
+        coachIntro:
+          'Ketika mayoritas pion pusatmu berada di petak gelap, Gajah gelapmu menjadi pasif (Bad Bishop). Menukarnya dengan Gajah gelap lawan (e7) adalah rencana strategis kelas master.',
+        acceptedMoves: ['c1a3'],
+        arrows: [
+          { from: 'c1', to: 'a3', color: 'green' },
+          { from: 'a3', to: 'e7', color: 'yellow' },
+        ],
+        successFeedback: 'Sangat strategis! Ba3 memaksa pertukaran Gajah gelap sehingga kamu terbebas dari Gajah pasif dan menyisakan Gajah terang yang super aktif.',
+        hintText: 'Pindahkan Gajah c1 ke a3 untuk menantang Gajah Hitam di e7.',
+      },
+    ],
+  },
+  {
+    id: 'mahir-6-iqp-break',
+    tier: 'mahir',
+    order: 18,
+    title: 'Pion Terisolasi (IQP) & Dobrakan Pusat d4–d5',
+    subtitle: 'Ubah Pion Menteri Terisolasi menjadi senjata dinamika dengan dobrakan tepat waktu d5!',
+    estimatedMin: 6,
+    concepts: ['IQP', 'Central Break', 'Dynamic Play'],
+    steps: [
+      {
+        id: 'mh6-s1',
+        title: 'Luncurkan Dobrakan Dinamis d5!',
+        fen: 'r1bq1rk1/pp2bppp/2n1pn2/8/3P4/2NB1N2/PP3PPP/R1BQR1K1 w - - 0 11',
+        instruction: 'Putih melangkah: Perwiramu sudah aktif semua sementara Hitam belum menguasai petak d5. Buka permainan dengan dobrakan d4–d5 (atau aktifkan Gajah a3/Bf4)!',
+        coachIntro:
+          'Pemilik Isolated Queen Pawn (IQP) di d4 bermain untuk aktivitas perwira dan dobrakan d4–d5 agar garis pusat terbuka sebelum masuk endgame.',
+        acceptedMoves: ['d4d5', 'a2a3', 'c1f4'],
+        arrows: [{ from: 'd4', to: 'd5', color: 'green' }],
+        successFeedback: 'Tepat! Bermain aktif dengan struktur IQP menjaga inisiatif Putih sebelum kelemahan jangka panjang pion d4 sempat dieksploitasi.',
+        hintText: 'Dorong pion d4 ke d5 untuk membuka garis pusat bagi perwira-perwiramu.',
+      },
+    ],
+  },
 
   // ======================== TIER 4: PRO ========================
   {
     id: 'pro-1-profilaksis',
     tier: 'pro',
-    order: 10,
+    order: 19,
     title: 'Profilaksis (Prophylaxis)',
     subtitle: 'Berpikir seperti Grandmaster: tanyakan "Apa rencana lawan?" lalu matikan sebelum dimulai.',
     estimatedMin: 7,
@@ -369,7 +604,7 @@ export const LESSONS: Lesson[] = [
   {
     id: 'pro-2-pengorbanan-posisional',
     tier: 'pro',
-    order: 11,
+    order: 20,
     title: 'Pengorbanan Kualitas Posisional',
     subtitle: 'Terkadang satu perwira minor dominan + struktur hancur jauh lebih kuat daripada Benteng pasif.',
     estimatedMin: 7,
@@ -392,7 +627,7 @@ export const LESSONS: Lesson[] = [
   {
     id: 'pro-3-aktivasi-raja-endgame',
     tier: 'pro',
-    order: 12,
+    order: 21,
     title: 'Aktivasi Raja & Outside Passed Pawn',
     subtitle: 'Di endgame, Raja berubah dari bidak yang harus dilindungi menjadi perwira penyerang sekuat 4 poin.',
     estimatedMin: 6,
@@ -409,6 +644,85 @@ export const LESSONS: Lesson[] = [
         arrows: [{ from: 'g1', to: 'f1', color: 'green' }],
         successFeedback: 'Benar! Memobilisasi Raja ke f1–e2–d3 lebih prioritas daripada mendorong pion tanpa dukungan Raja.',
         hintText: 'Gerakkan Raja g1 menuju pusat ke f1.',
+      },
+    ],
+  },
+  {
+    id: 'pro-4-dominasi-petak',
+    tier: 'pro',
+    order: 22,
+    title: 'Dominasi Kompleks Petak Gelap',
+    subtitle: 'Hukum hilangnya Gajah fianchetto lawan dengan menyusupkan perwira ke lubang petak gelap di sekitar Raja.',
+    estimatedMin: 6,
+    concepts: ['Weak Color Complex', 'King Attack', 'Positional Mastery'],
+    steps: [
+      {
+        id: 'pr4-s1',
+        title: 'Kuasai Petak Gelap Lemah h6',
+        fen: 'r2q1rk1/ppp1pp1p/2np2p1/8/3PP3/2N1B3/PPP2PPP/R2Q1RK1 w - - 0 11',
+        instruction: 'Putih melangkah: Hitam memajukan g6 tanpa punya Gajah gelap di g7! Susupkan Gajahmu ke petak gelap h6 untuk melumpuhkan sayap raja Hitam.',
+        coachIntro:
+          'Ketika lawan melemahkan struktur pion di depan Rajanya (g6) dan sudah kehilangan Gajah penjaga warna tersebut, petak f6 dan h6 berubah menjadi lubang permanen!',
+        acceptedMoves: ['e3h6'],
+        arrows: [
+          { from: 'e3', to: 'h6', color: 'green' },
+          { from: 'h6', to: 'f8', color: 'yellow' },
+        ],
+        successFeedback: 'Kelas Grandmaster! Bh6 langsung menyerang Benteng f8 dan menguasai kompleks petak gelap di sekitar Raja Hitam.',
+        hintText: 'Geser Gajah e3 ke h6.',
+      },
+    ],
+  },
+  {
+    id: 'pro-5-transisi-endgame',
+    tier: 'pro',
+    order: 23,
+    title: 'Transisi ke Endgame Pion Menang (Simplifikasi)',
+    subtitle: 'Tahu kapan harus menukar perwira terakhir untuk mengunci kemenangan matematis di endgame pion.',
+    estimatedMin: 6,
+    concepts: ['Simplification', 'Rule of the Square', 'Conversion'],
+    steps: [
+      {
+        id: 'pr5-s1',
+        title: 'Tukar Benteng & Lepaskan Pion Bebas a4!',
+        fen: '8/5ppp/8/3k4/P3r3/5K2/5PPP/4R3 w - - 0 1',
+        instruction: 'Putih melangkah: Hitung kotak pion bebas a4! Jika kamu menukar Benteng Rxe4 sekarang, apakah Raja Hitam bisa mengejar pion a?',
+        coachIntro:
+          'Di level Pro, kalkulasi transisi ke endgame pion sangat krusial: setelah Rxe4 Kxe4 a5!, Raja Hitam di e4 berada di luar "kotak" a5–a8–d8–d5 dan tak terkejar!',
+        acceptedMoves: ['e1e4'],
+        arrows: [
+          { from: 'e1', to: 'e4', color: 'green' },
+          { from: 'a4', to: 'a8', color: 'yellow' },
+        ],
+        successFeedback: 'Tepat sekali! Rxe4! langsung menyederhanakan posisi ke endgame pion yang menang mutlak lewat Rule of the Square.',
+        hintText: 'Tukar Benteng langsung di e4 (Rxe4).',
+      },
+    ],
+  },
+  {
+    id: 'pro-6-interference',
+    tier: 'pro',
+    order: 24,
+    title: 'Taktik Pro: Novotny Interference',
+    subtitle: 'Letakkan bidak tepat di titik potong dua penjaga lawan sehingga keduanya saling menghalangi!',
+    estimatedMin: 7,
+    concepts: ['Interference', 'Novotny', 'Master Tactics'],
+    steps: [
+      {
+        id: 'pr6-s1',
+        title: 'Putus Koordinasi Benteng b7 & Gajah c6 dengan Rd7!!',
+        fen: '6k1/1r3ppp/2b5/8/8/6Q1/5PPP/3RR1K1 w - - 0 1',
+        instruction: 'Putih melangkah: Benteng b7 menjaga g7 dan Gajah c6 menjaga e8. Korbankan Benteng d1 tepat di titik potong keduanya (d7)!!',
+        coachIntro:
+          'Novotny Interference adalah salah satu motif paling indah di catur: jika Hitam memakan Rxd7 maka Re8# Skakmat, jika Bxd7 maka Qxg7# Skakmat!',
+        acceptedMoves: ['d1d7'],
+        arrows: [
+          { from: 'd1', to: 'd7', color: 'green' },
+          { from: 'g3', to: 'g7', color: 'yellow' },
+          { from: 'e1', to: 'e8', color: 'red' },
+        ],
+        successFeedback: 'BRILLIANT!! Rd7!! adalah Novotny Interference sejati: dua bidak penjaga Hitam saling mengunci sehingga ancaman Qxg7# dan Re8# mustahil ditahan sekaligus!',
+        hintText: 'Dorong Benteng d1 ke petak persimpangan d7 (Rd7!!).',
       },
     ],
   },

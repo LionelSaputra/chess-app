@@ -1,5 +1,12 @@
 import { useCallback, useEffect, useState } from 'react';
-import type { GameReviewData, NavTab, SavedGame, UserProgress, UserSettings } from './types/chess';
+import type {
+  GameReviewData,
+  NavTab,
+  PuzzleTheme,
+  SavedGame,
+  UserProgress,
+  UserSettings,
+} from './types/chess';
 import {
   createDefaultProgress,
   localStorageRepo,
@@ -21,12 +28,20 @@ import { SettingsPage } from './pages/SettingsPage';
 export function App() {
   const [activeTab, setActiveTab] = useState<NavTab>('dashboard');
   const [reviewGameId, setReviewGameId] = useState<string | null>(null);
+  const [puzzleInitialTheme, setPuzzleInitialTheme] = useState<PuzzleTheme | null>(null);
   const [progress, setProgress] = useState<UserProgress>(() => localStorageRepo.getProgress());
   const [settings, setSettings] = useState<UserSettings>(() => localStorageRepo.getSettings());
   const [games, setGames] = useState<SavedGame[]>([]);
 
   useEffect(() => {
     void localStorageRepo.listGames().then(setGames);
+  }, []);
+
+  const handleNavigate = useCallback((tab: NavTab, puzzleTheme?: PuzzleTheme) => {
+    if (tab === 'puzzles' && puzzleTheme) {
+      setPuzzleInitialTheme(puzzleTheme);
+    }
+    setActiveTab(tab);
   }, []);
 
   const updateProgress = useCallback((updater: (prev: UserProgress) => UserProgress) => {
@@ -115,17 +130,35 @@ export function App() {
     [updateProgress],
   );
 
+  const handleStreakRecord = useCallback(
+    (streakCount: number) => {
+      updateProgress((prev) => ({
+        ...prev,
+        bestPuzzleStreak: Math.max(prev.bestPuzzleStreak ?? 0, streakCount),
+      }));
+    },
+    [updateProgress],
+  );
+
   const handleOpeningDrilled = useCallback(
     (openingId: string, mistakes: number) => {
       updateProgress((prev) => {
         const mastered = mistakes <= 1;
         const already = prev.drilledOpeningIds.includes(openingId);
         const base = touchDailyActivity(prev, 35);
+        const dayMs = 86400000;
+        const nextDueAt =
+          mistakes === 0
+            ? Date.now() + (already ? 7 : 3) * dayMs
+            : mistakes === 1
+              ? Date.now() + 1 * dayMs
+              : Date.now();
         return {
           ...base,
           drilledOpeningIds:
             mastered && !already ? [...base.drilledOpeningIds, openingId] : base.drilledOpeningIds,
           openingMistakes: { ...base.openingMistakes, [openingId]: mistakes },
+          openingReviewDue: { ...(base.openingReviewDue ?? {}), [openingId]: nextDueAt },
         };
       });
     },
@@ -160,7 +193,7 @@ export function App() {
             totalLessons={LESSONS.length}
             totalOpenings={OPENINGS.length}
             totalEndgames={ENDGAMES.length}
-            onNavigate={setActiveTab}
+            onNavigate={handleNavigate}
             onReviewGame={handleOpenReview}
           />
         )}
@@ -171,6 +204,7 @@ export function App() {
             progress={progress}
             onGameSaved={handleGameSaved}
             onOpenReview={handleOpenReview}
+            onOpenSettings={() => setActiveTab('settings')}
           />
         )}
 
@@ -186,6 +220,8 @@ export function App() {
             }}
             onDeleteGame={handleDeleteGame}
             onClearInitialId={() => setReviewGameId(null)}
+            onOpenSettings={() => setActiveTab('settings')}
+            onNavigate={handleNavigate}
           />
         )}
 
@@ -201,7 +237,10 @@ export function App() {
           <PuzzlesPage
             progress={progress}
             settings={settings}
+            initialTheme={puzzleInitialTheme}
+            onClearInitialTheme={() => setPuzzleInitialTheme(null)}
             onPuzzleResult={handlePuzzleResult}
+            onStreakRecord={handleStreakRecord}
           />
         )}
 

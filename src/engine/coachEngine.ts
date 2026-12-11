@@ -222,6 +222,164 @@ function detectPinOrSkewer(
   return null;
 }
 
+/** Detects if vacating `fromSq` unblocks a friendly slider attacking an enemy King or valuable piece. */
+function detectDiscoveredAttack(
+  chessAfter: Chess,
+  fromSq: Square,
+  toSq: Square,
+  moverColor: Color,
+): { slider: AttackInfo; target: AttackInfo } | null {
+  const enemy: Color = moverColor === 'w' ? 'b' : 'w';
+  const [ff, fr] = toCoords(fromSq);
+  const [tf, tr] = toCoords(toSq);
+
+  const axes: { dir: [number, number]; sliders: PieceSymbol[] }[] = [
+    { dir: [1, 0], sliders: ['r', 'q'] },
+    { dir: [0, 1], sliders: ['r', 'q'] },
+    { dir: [1, 1], sliders: ['b', 'q'] },
+    { dir: [1, -1], sliders: ['b', 'q'] },
+  ];
+
+  for (const { dir: [df, dr], sliders } of axes) {
+    // If moved piece stayed along the exact same line, it didn't uncover the line
+    const dtf = tf - ff;
+    const dtr = tr - fr;
+    if (dtf * dr === dtr * df) continue;
+
+    const scanRay = (sign: 1 | -1): AttackInfo | null => {
+      let f = ff + df * sign;
+      let r = fr + dr * sign;
+      while (f >= 0 && f <= 7 && r >= 0 && r <= 7) {
+        const sq = fromCoords(f, r)!;
+        const p = chessAfter.get(sq);
+        if (p) return { square: sq, piece: p.type, color: p.color };
+        f += df * sign;
+        r += dr * sign;
+      }
+      return null;
+    };
+
+    const a = scanRay(1);
+    const b = scanRay(-1);
+    if (!a || !b) continue;
+
+    for (const [candSlider, candTarget] of [
+      [a, b],
+      [b, a],
+    ] as const) {
+      if (
+        candSlider.color === moverColor &&
+        sliders.includes(candSlider.piece) &&
+        candTarget.color === enemy
+      ) {
+        const targetDefended = getDirectAttackers(chessAfter, candTarget.square, enemy).length > 0;
+        if (
+          candTarget.piece === 'k' ||
+          PIECE_VALUE[candTarget.piece] >= 5 ||
+          (PIECE_VALUE[candTarget.piece] >= 3 && !targetDefended)
+        ) {
+          return { slider: candSlider, target: candTarget };
+        }
+      }
+    }
+  }
+  return null;
+}
+
+/** Returns true if a pawn on `sq` is a Passed Pawn (no opposing pawns ahead on same/adjacent files). */
+function isPassedPawn(chess: Chess, sq: Square, color: Color): boolean {
+  const enemy: Color = color === 'w' ? 'b' : 'w';
+  const [pf, pr] = toCoords(sq);
+  const dir = color === 'w' ? 1 : -1;
+  for (let df = -1; df <= 1; df++) {
+    const f = pf + df;
+    if (f < 0 || f > 7) continue;
+    for (let r = pr + dir; r >= 0 && r <= 7; r += dir) {
+      const cell = chess.get(fromCoords(f, r)!);
+      if (cell && cell.color === enemy && cell.type === 'p') return false;
+    }
+  }
+  return true;
+}
+
+/** Returns true if a Knight on `sq` sits on a true Outpost (defended by own pawn, unattackable by enemy pawns). */
+function isKnightOutpost(chess: Chess, sq: Square, color: Color): boolean {
+  const [nf, nr] = toCoords(sq);
+  if (color === 'w' && (nr < 3 || nr > 5)) return false; // ranks 4..6
+  if (color === 'b' && (nr < 2 || nr > 4)) return false; // ranks 3..5
+
+  const pawnBackDir = color === 'w' ? -1 : 1;
+  let defendedByPawn = false;
+  for (const df of [-1, 1]) {
+    const pSq = fromCoords(nf + df, nr + pawnBackDir);
+    if (pSq) {
+      const p = chess.get(pSq);
+      if (p && p.color === color && p.type === 'p') defendedByPawn = true;
+    }
+  }
+  if (!defendedByPawn) return false;
+
+  const enemy: Color = color === 'w' ? 'b' : 'w';
+  const enemyAheadDir = color === 'w' ? 1 : -1;
+  for (const df of [-1, 1]) {
+    const f = nf + df;
+    if (f < 0 || f > 7) continue;
+    for (let r = nr + enemyAheadDir; r >= 0 && r <= 7; r += enemyAheadDir) {
+      const cell = chess.get(fromCoords(f, r)!);
+      if (cell && cell.color === enemy && cell.type === 'p') return false;
+    }
+  }
+  return true;
+}
+
+/** Inspects whether a Rook sits on an Open (no pawns) or Semi-Open (only enemy pawns) file. */
+function detectRookFileType(chess: Chess, sq: Square, color: Color): 'open' | 'semi-open' | null {
+  const [rf] = toCoords(sq);
+  let ownPawns = 0;
+  let enemyPawns = 0;
+  for (let r = 0; r < 8; r++) {
+    const p = chess.get(fromCoords(rf, r)!);
+    if (p && p.type === 'p') {
+      if (p.color === color) ownPawns++;
+      else enemyPawns++;
+    }
+  }
+  if (ownPawns === 0 && enemyPawns === 0) return 'open';
+  if (ownPawns === 0 && enemyPawns > 0) return 'semi-open';
+  return null;
+}
+
+/** Detects if `defenderColor`'s King is trapped on the back rank with no escape square while opponent has Rook/Queen. */
+export function hasBackRankWeakness(chess: Chess, defenderColor: Color): Square | null {
+  const attacker: Color = defenderColor === 'w' ? 'b' : 'w';
+  const backRankIdx = defenderColor === 'w' ? 0 : 7;
+  const frontRankIdx = defenderColor === 'w' ? 1 : 6;
+  let kingSq: Square | null = null;
+  let attackerHasHeavy = false;
+
+  for (const row of chess.board()) {
+    for (const cell of row) {
+      if (!cell) continue;
+      if (cell.color === defenderColor && cell.type === 'k') kingSq = cell.square;
+      if (cell.color === attacker && (cell.type === 'r' || cell.type === 'q')) attackerHasHeavy = true;
+    }
+  }
+  if (!kingSq || !attackerHasHeavy) return null;
+  const [kf, kr] = toCoords(kingSq);
+  if (kr !== backRankIdx) return null;
+
+  let blockedFront = 0;
+  let totalFront = 0;
+  for (let df = -1; df <= 1; df++) {
+    const fSq = fromCoords(kf + df, frontRankIdx);
+    if (!fSq) continue;
+    totalFront++;
+    const p = chess.get(fSq);
+    if (p && p.color === defenderColor && p.type === 'p') blockedFront++;
+  }
+  return totalFront >= 2 && blockedFront === totalFront ? kingSq : null;
+}
+
 /** Finds our hanging pieces (attacked by opponent & undefended or attacked by cheaper piece). */
 export function findHangingPieces(chess: Chess, owner: Color): AttackInfo[] {
   const enemy: Color = owner === 'w' ? 'b' : 'w';
@@ -397,6 +555,52 @@ export function analyzeMoveMotifs(fenBefore: string, uci: string, ply = 1): Move
     arrows.push({ from: move.to, to: lineMotif.behind.square, color: 'yellow' });
   }
 
+  // Discovered Attack / Discovered Check detection
+  const discovered = detectDiscoveredAttack(chess, move.from, move.to, move.color);
+  if (discovered) {
+    const isDiscCheck = discovered.target.piece === 'k';
+    tags.push(isDiscCheck ? 'Discovered Check' : 'Discovered Attack');
+    descriptions.push(
+      isDiscCheck
+        ? `Menciptakan Discovered Check! Menggeser ${pieceName} membuka jalur Skak dari ${PIECE_NAME_ID[discovered.slider.piece]} di ${discovered.slider.square} ke Raja lawan!`
+        : `Menciptakan Discovered Attack! Menggeser ${pieceName} membuka serangan ${PIECE_NAME_ID[discovered.slider.piece]} di ${discovered.slider.square} terhadap ${PIECE_NAME_ID[discovered.target.piece]} di ${discovered.target.square}.`,
+    );
+    arrows.push({ from: discovered.slider.square, to: discovered.target.square, color: 'yellow' });
+  }
+
+  // Passed Pawn, Knight Outpost, and Rook on Open/Semi-Open File
+  if (move.piece === 'p' && !move.promotion) {
+    const [, rankIdx] = toCoords(move.to);
+    const advanced = move.color === 'w' ? rankIdx >= 4 : rankIdx <= 3;
+    if (advanced && isPassedPawn(chess, move.to, move.color)) {
+      tags.push('Passed Pawn');
+      if (descriptions.length === 0) {
+        descriptions.push(
+          `Mendorong Pion Bebas (Passed Pawn) ke ${move.to} — tak ada lagi pion lawan yang bisa menghalanginya menuju promosi!`,
+        );
+      }
+    }
+  } else if (move.piece === 'n' && isKnightOutpost(chess, move.to, move.color)) {
+    tags.push('Outpost');
+    if (descriptions.length === 0) {
+      descriptions.push(
+        `Menanam Kuda di petak Outpost ${move.to} — terlindungi pionmu dan tak bisa lagi diusir pion lawan!`,
+      );
+    }
+  } else if (move.piece === 'r' && !move.captured) {
+    const fileType = detectRookFileType(chess, move.to, move.color);
+    if (fileType) {
+      tags.push(fileType === 'open' ? 'Open File' : 'Semi-Open File');
+      if (descriptions.length === 0) {
+        descriptions.push(
+          fileType === 'open'
+            ? `Menempatkan Benteng di lajur terbuka (Open File ${move.to[0]}) untuk mengontrol ruang dan menyiapkan infiltrasi.`
+            : `Menempatkan Benteng di lajur semi-terbuka (${move.to[0]}) untuk menekan target pion lawan.`,
+        );
+      }
+    }
+  }
+
   // Opening principles (first 16 plies)
   if (ply <= 16 && descriptions.length === 0) {
     if (CENTER_SQUARES.has(move.to) && (move.piece === 'p' || move.piece === 'n')) {
@@ -492,7 +696,7 @@ export function explainMove(input: ExplainMoveInput): CoachFeedback {
       reasons.push(`Kamu melewatkan peluang Skakmat paksa yang sudah tersedia di posisi ini.`);
     }
 
-    // 2. Left a piece hanging
+    // 2. Left a piece hanging or Back-Rank Weakness
     if (hangingOwn.length > 0) {
       const h = hangingOwn[0];
       motifTags.add('Hanging Piece');
@@ -503,6 +707,12 @@ export function explainMove(input: ExplainMoveInput): CoachFeedback {
       const attackers = getDirectAttackers(afterChess, h.square, enemyColor);
       if (attackers[0]) {
         arrows.push({ from: attackers[0].square, to: h.square, color: 'red' });
+      }
+    } else if (opponentGotMate) {
+      const weakKing = hasBackRankWeakness(afterChess, input.color);
+      if (weakKing) {
+        motifTags.add('Back-Rank Weakness');
+        reasons.push(`Raja di ${weakKing} terjebak di baris belakang tanpa ruang napas (Back-Rank Weakness).`);
       }
     }
 
