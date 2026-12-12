@@ -11,6 +11,7 @@ import { detectGameOpening, matchOpeningBook } from '../data/ecoBook';
 import { explainMove, isTacticalSacrifice, uciToSan } from './coachEngine';
 import {
   classifyMove,
+  computeGameAccuracy,
   createEmptyCounts,
   estimatePerformanceElo,
   scoreToWinPercentForColor,
@@ -163,10 +164,8 @@ export async function reviewSavedGame(
   };
 
   let prevWinLoss = 0;
-  let whiteAccSum = 0;
-  let whiteCount = 0;
-  let blackAccSum = 0;
-  let blackCount = 0;
+  const whiteAccs: number[] = [];
+  const blackAccs: number[] = [];
 
   for (let i = 0; i < steps.length; i++) {
     const st = steps[i];
@@ -185,16 +184,14 @@ export async function reviewSavedGame(
       isEngineBest,
       secondBestGap: secondBestGaps.get(i),
       isSacrifice: isSac,
-      opponentJustBlundered: prevWinLoss >= 18,
+      opponentJustBlundered: prevWinLoss >= 15,
     });
 
     counts[st.color][classification] += 1;
-    if (st.color === 'w') {
-      whiteAccSum += accuracy;
-      whiteCount += 1;
-    } else {
-      blackAccSum += accuracy;
-      blackCount += 1;
+    // Exclude opening book moves from game accuracy average so memorized openings don't inflate blundered games
+    if (classification !== 'book') {
+      if (st.color === 'w') whiteAccs.push(accuracy);
+      else blackAccs.push(accuracy);
     }
 
     const coach = explainMove({
@@ -234,8 +231,8 @@ export async function reviewSavedGame(
     prevWinLoss = winLoss;
   }
 
-  const whiteAccuracy = whiteCount > 0 ? Math.round((whiteAccSum / whiteCount) * 10) / 10 : 100;
-  const blackAccuracy = blackCount > 0 ? Math.round((blackAccSum / blackCount) * 10) / 10 : 100;
+  const whiteAccuracy = computeGameAccuracy(whiteAccs);
+  const blackAccuracy = computeGameAccuracy(blackAccs);
   const userAccuracy = game.userColor === 'w' ? whiteAccuracy : blackAccuracy;
 
   onProgress?.({ current: totalPositions, total: totalPositions, phase: 'done' });

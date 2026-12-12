@@ -68,10 +68,13 @@ export function EndgamesPage({ progress, settings, onCompleteEndgame }: Endgames
   const warmEvalForTurn = async (targetFen: string, signal: AbortSignal) => {
     try {
       const res = await stockfishService.analyzePosition(targetFen, {
-        depth: 12,
-        movetimeMs: 180,
+        depth: 18,
+        movetimeMs: 700,
         skillLevel: 20,
         signal,
+        onUpdate: (partial) => {
+          if (!signal.aborted) setLiveScore(partial.topScore);
+        },
       });
       if (signal.aborted) return;
       beforeEvalRef.current = {
@@ -189,6 +192,8 @@ export function EndgamesPage({ progress, settings, onCompleteEndgame }: Endgames
     }
 
     if (c.isCheckmate()) {
+      const winnerSign = c.turn() === 'w' ? -1 : 1;
+      setLiveScore({ type: 'mate', value: winnerSign, delivered: true });
       setStatus('failed');
       playChessSound('wrong', settings.soundEnabled);
       setCoachFeedback({
@@ -201,6 +206,7 @@ export function EndgamesPage({ progress, settings, onCompleteEndgame }: Endgames
       return;
     }
     if (c.isDraw()) {
+      setLiveScore({ type: 'cp', value: 0 });
       if (selected.objective === 'draw') {
         setStatus('success');
         playChessSound('correct', settings.soundEnabled);
@@ -258,6 +264,8 @@ export function EndgamesPage({ progress, settings, onCompleteEndgame }: Endgames
 
     // Check immediate game-over states
     if (c.isCheckmate()) {
+      const winnerSign = c.turn() === 'w' ? -1 : 1;
+      setLiveScore({ type: 'mate', value: winnerSign, delivered: true });
       const userWon = c.turn() !== selected.userColor;
       if (userWon && selected.objective === 'win') {
         setStatus('success');
@@ -285,6 +293,7 @@ export function EndgamesPage({ progress, settings, onCompleteEndgame }: Endgames
     }
 
     if (c.isDraw()) {
+      setLiveScore({ type: 'cp', value: 0 });
       if (selected.objective === 'draw') {
         setStatus('success');
         playChessSound('correct', settings.soundEnabled);
@@ -455,6 +464,7 @@ export function EndgamesPage({ progress, settings, onCompleteEndgame }: Endgames
         pvUci: res.lines[0]?.uciMoves,
       });
 
+      setLiveScore(res.topScore);
       setHintSquares([from]);
       setArrows([{ from, to, color: 'green' }]);
       setCoachFeedback({

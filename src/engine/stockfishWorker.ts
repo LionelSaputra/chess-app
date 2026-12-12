@@ -1,5 +1,33 @@
-import { Chess } from 'chess.js';
+import { Chess, type Square } from 'chess.js';
 import type { BotProfile, EngineScore, PvLine } from '../types/chess';
+
+/** Returns true only if the FEN is syntactically valid AND the non-moving side's king is not already in check (which would crash Stockfish WASM). */
+export function isFenLegallyPlayable(fen: string): boolean {
+  try {
+    const chess = new Chess(fen);
+    const turn = chess.turn();
+    const oppColor = turn === 'w' ? 'b' : 'w';
+    let oppKingSq: Square | null = null;
+    for (const row of chess.board()) {
+      for (const cell of row) {
+        if (cell && cell.type === 'k' && cell.color === oppColor) {
+          oppKingSq = cell.square;
+          break;
+        }
+      }
+      if (oppKingSq) break;
+    }
+    if (!oppKingSq) return false;
+    return !chess.isAttacked(oppKingSq, turn);
+  } catch {
+    return false;
+  }
+}
+
+export interface AnalyzeUpdate {
+  lines: PvLine[];
+  topScore: EngineScore;
+}
 
 export interface AnalyzeOptions {
   depth?: number;
@@ -7,6 +35,7 @@ export interface AnalyzeOptions {
   multiPv?: number;
   skillLevel?: number;
   signal?: AbortSignal;
+  onUpdate?: (update: AnalyzeUpdate) => void;
 }
 
 export interface AnalyzeResult {
@@ -24,6 +53,8 @@ interface PendingJob {
   depth?: number;
   movetimeMs?: number;
   signal?: AbortSignal;
+  onUpdate?: (update: AnalyzeUpdate) => void;
+  lastEmitAt?: number;
   cancelled?: boolean;
   resolve: (res: AnalyzeResult) => void;
   reject: (err: Error) => void;
@@ -31,6 +62,9 @@ interface PendingJob {
 
 export function parseInfoLine(line: string, turnSign: 1 | -1): PvLine | null {
   if (!line.startsWith('info ') || !line.includes(' pv ') || !line.includes(' score ')) {
+    return null;
+  }
+  if (line.includes(' upperbound') || line.includes(' lowerbound')) {
     return null;
   }
   const depthMatch = line.match(/\bdepth (\d+)/);
@@ -63,9 +97,32 @@ class StockfishWorkerService {
   private jobCounter = 0;
   private activeJob: PendingJob | null = null;
   private activeLines = new Map<number, PvLine>();
+  private activeTimeout: ReturnType<typeof setTimeout> | null = null;
   private queue: PendingJob[] = [];
   private currentMultiPv = 1;
   private currentSkill = 20;
+
+  private clearActiveTimeout(): void {
+    if (this.activeTimeout !== null) {
+      clearTimeout(this.activeTimeout);
+      this.activeTimeout = null;
+    }
+  }
+
+  private resetDeadWorker(reason: Error): void {
+    this.clearActiveTimeout();
+    this.worker?.terminate();
+    this.worker = null;
+    this.readyPromise = null;
+    this.currentMultiPv = 1;
+    this.currentSkill = 20;
+    if (this.activeJob) {
+      const active = this.activeJob;
+      this.activeJob = null;
+      this.activeLines.clear();
+      active.reject(reason);
+    }
+  }
 
   private ensureWorker(): Promise<void> {
     if (this.readyPromise) return this.readyPromise;
@@ -99,19 +156,9 @@ class StockfishWorkerService {
 
         w.onerror = (err) => {
           const crashErr = new Error(`Gagal memuat Stockfish WASM: ${err.message || 'worker error'}`);
-          this.worker?.terminate();
-          this.worker = null;
-          this.readyPromise = null;
-          this.currentMultiPv = 1;
-          this.currentSkill = 20;
+          this.resetDeadWorker(crashErr);
           if (!initialized) {
             reject(crashErr);
-          }
-          if (this.activeJob) {
-            const active = this.activeJob;
-            this.activeJob = null;
-            this.activeLines.clear();
-            active.reject(crashErr);
           }
           while (this.queue.length > 0) {
             this.queue.shift()!.reject(crashErr);
@@ -128,6 +175,19 @@ class StockfishWorkerService {
     return this.readyPromise;
   }
 
+  private snapshotLines(): PvLine[] {
+    const sorted = Array.from(this.activeLines.values()).sort((a, b) => a.multipv - b.multipv);
+    const seenFirst = new Set<string>();
+    const unique: PvLine[] = [];
+    for (const line of sorted) {
+      const first = line.uciMoves[0];
+      if (first && seenFirst.has(first)) continue;
+      if (first) seenFirst.add(first);
+      unique.push(line);
+    }
+    return unique;
+  }
+
   private handleEngineLine(line: string): void {
     const job = this.activeJob;
     if (!job) return;
@@ -136,13 +196,27 @@ class StockfishWorkerService {
       const parsed = parseInfoLine(line, job.turnSign);
       if (parsed) {
         this.activeLines.set(parsed.multipv, parsed);
+        if (job.onUpdate && !job.cancelled && !job.signal?.aborted) {
+          const now = Date.now();
+          const hasAllLines = this.activeLines.size >= job.multiPv;
+          const isLastPv = parsed.multipv >= job.multiPv;
+          const elapsed = job.lastEmitAt ? now - job.lastEmitAt : Infinity;
+          // Emit cleanly after every full MultiPV sweep (throttled ~50ms) OR every 120ms so #1/#2 never stall waiting for #3
+          if ((isLastPv && elapsed >= 50) || (hasAllLines && elapsed >= 120) || (!job.lastEmitAt && elapsed >= 80 && parsed.depth >= 4)) {
+            job.lastEmitAt = now;
+            const lines = this.snapshotLines();
+            const topScore: EngineScore = lines[0]?.score ?? { type: 'cp', value: 0 };
+            job.onUpdate({ lines, topScore });
+          }
+        }
       }
       return;
     }
 
     if (line.startsWith('bestmove ')) {
+      this.clearActiveTimeout();
       const bestMove = line.split(/\s+/)[1] ?? '';
-      const lines = Array.from(this.activeLines.values()).sort((a, b) => a.multipv - b.multipv);
+      const lines = this.snapshotLines();
       const topScore: EngineScore = lines[0]?.score ?? { type: 'cp', value: 0 };
 
       this.activeJob = null;
@@ -158,7 +232,20 @@ class StockfishWorkerService {
   }
 
   private pumpQueue(): void {
-    if (this.activeJob || !this.worker) return;
+    if (this.activeJob) return;
+    if (!this.worker) {
+      if (this.queue.length > 0) {
+        void this.ensureWorker()
+          .then(() => this.pumpQueue())
+          .catch((err) => {
+            const e = err instanceof Error ? err : new Error(String(err));
+            while (this.queue.length > 0) {
+              this.queue.shift()!.reject(e);
+            }
+          });
+      }
+      return;
+    }
     while (this.queue.length > 0) {
       const next = this.queue.shift()!;
       if (next.signal?.aborted) {
@@ -174,10 +261,20 @@ class StockfishWorkerService {
     if (!this.worker) return;
     this.activeJob = job;
     this.activeLines.clear();
+    this.clearActiveTimeout();
+
+    // Watchdog: recover automatically if WASM worker ever stalls without emitting bestmove
+    const timeoutMs = Math.max(5000, (job.movetimeMs ?? 1200) * 4 + 2500);
+    this.activeTimeout = setTimeout(() => {
+      if (this.activeJob?.id !== job.id) return;
+      this.resetDeadWorker(new Error('Stockfish worker timeout — mereset engine...'));
+      this.pumpQueue();
+    }, timeoutMs);
 
     if (job.signal) {
       const onAbort = () => {
         if (this.activeJob?.id === job.id) {
+          this.activeJob.cancelled = true;
           this.worker?.postMessage('stop');
         }
       };
@@ -217,6 +314,26 @@ class StockfishWorkerService {
     if (opts.signal?.aborted) {
       throw new DOMException('Analisis dibatalkan', 'AbortError');
     }
+    if (!isFenLegallyPlayable(fen)) {
+      throw new Error('Posisi FEN tidak legal untuk dianalisis engine.');
+    }
+    // Handle terminal positions directly so checkmate never returns a bogus 0.0 from an empty PV
+    const board = new Chess(fen);
+    if (board.isCheckmate()) {
+      const winnerSign = board.turn() === 'w' ? -1 : 1;
+      return {
+        bestMove: '',
+        lines: [],
+        topScore: { type: 'mate', value: winnerSign, delivered: true },
+      };
+    }
+    if (board.isDraw()) {
+      return {
+        bestMove: '',
+        lines: [],
+        topScore: { type: 'cp', value: 0 },
+      };
+    }
     await this.ensureWorker();
     const turnSign: 1 | -1 = fen.split(' ')[1] === 'b' ? -1 : 1;
 
@@ -230,6 +347,7 @@ class StockfishWorkerService {
         depth: opts.depth,
         movetimeMs: opts.movetimeMs,
         signal: opts.signal,
+        onUpdate: opts.onUpdate,
         resolve,
         reject,
       };

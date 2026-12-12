@@ -85,4 +85,16 @@ describe('gameReviewer & stockfishWorker UCI parsing', () => {
     expect(review.blackAccuracy).toBeGreaterThanOrEqual(95);
     expect(review.plies[2].classification).toBe('blunder');
   });
+
+  it('returns exact mate/draw scores directly from stockfishService.analyzePosition on terminal FENs', async () => {
+    // Fool's mate delivered by Black (White to move, in checkmate -> Black won -> -1 delivered)
+    const mateBlackWon = 'rnb1kbnr/pppp1ppp/8/4p3/6Pq/5P2/PPPPP2P/RNBQKBNR w KQkq - 1 3';
+    const mateRes = await stockfishService.analyzePosition(mateBlackWon);
+    expect(mateRes.topScore).toEqual({ type: 'mate', value: -1, delivered: true });
+
+    // Stalemate -> exact 0.0 draw
+    const stalemateFen = '7k/5Q2/6K1/8/8/8/8/8 b - - 0 1';
+    const drawRes = await stockfishService.analyzePosition(stalemateFen);
+    expect(drawRes.topScore).toEqual({ type: 'cp', value: 0 });
+  });
 });

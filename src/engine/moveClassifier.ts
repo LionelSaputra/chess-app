@@ -131,8 +131,20 @@ export function formatScore(score: EngineScore): string {
 
 export function accuracyFromWinLoss(winLoss: number): number {
   const loss = Math.max(0, winLoss);
-  const raw = 103.1668 * Math.exp(-0.04354 * loss) - 3.1669;
+  const raw = 103.1668 * Math.exp(-0.062 * loss) - 3.1669;
   return Math.max(0, Math.min(100, Math.round(raw * 10) / 10));
+}
+
+/**
+ * Chess.com / Lichess-style blended game accuracy (arithmetic + harmonic mean)
+ * so big blunders pull game accuracy down realistically instead of being masked by easy moves.
+ */
+export function computeGameAccuracy(moveAccuracies: number[]): number {
+  if (moveAccuracies.length === 0) return 100;
+  const arith = moveAccuracies.reduce((s, a) => s + a, 0) / moveAccuracies.length;
+  const invSum = moveAccuracies.reduce((s, a) => s + 1 / Math.max(1, a), 0);
+  const harm = moveAccuracies.length / invSum;
+  return Math.max(0, Math.min(100, Math.round(((arith + harm) / 2) * 10) / 10));
 }
 
 export interface ClassifyMoveInput {
@@ -183,47 +195,57 @@ export function classifyMove(input: ClassifyMoveInput): ClassifyMoveResult {
     ((input.color === 'w' && input.evalBefore.value < 0) ||
       (input.color === 'b' && input.evalBefore.value > 0));
 
-  // Walked directly into forced mate -> always Blunder
+  // Walked directly into forced mate -> always Blunder (0% accuracy)
   if (opponentGotMate && !opponentHadMate) {
-    return { classification: 'blunder', accuracy, winLoss };
+    return { classification: 'blunder', accuracy: 0, winLoss };
   }
 
   // Miss: missed a forced mate or missed punishing a big opponent blunder while still not losing
   if (
-    (playerHadMate && !playerStillHasMate && winAfter >= 42 && winAfter < 85) ||
-    (input.opponentJustBlundered && winBefore >= 68 && winLoss > 10 && winAfter >= 42)
+    (playerHadMate && !playerStillHasMate && winAfter >= 40 && winAfter < 85) ||
+    (input.opponentJustBlundered && winBefore >= 65 && winLoss >= 9 && winAfter >= 40)
   ) {
     return { classification: 'miss', accuracy, winLoss };
   }
 
-  // Blunder: massive win% drop (or throwing away mate into a losing position)
-  if ((playerHadMate && !playerStillHasMate && winAfter < 42) || winLoss > 22) {
+  // Blunder: severe win% drop (or throwing away mate into a losing position)
+  if ((playerHadMate && !playerStillHasMate && winAfter < 40) || winLoss >= 18) {
     return { classification: 'blunder', accuracy, winLoss };
   }
 
-  if (winLoss > 12) {
+  if (winLoss >= 9) {
     return { classification: 'mistake', accuracy, winLoss };
   }
 
-  if (winLoss > 6) {
+  if (winLoss >= 4.5) {
     return { classification: 'inaccuracy', accuracy, winLoss };
   }
 
-  // Brilliant: genuine sacrifice that keeps or creates a winning/strong position
-  if (input.isSacrifice && winLoss <= 2.5 && winAfter >= 55) {
-    return { classification: 'brilliant', accuracy: Math.max(accuracy, 98), winLoss };
+  // Brilliant: genuine sacrifice (not already completely winning) that is best/near-best and keeps a strong position
+  if (
+    input.isSacrifice &&
+    (input.isEngineBest || winLoss <= 1.2) &&
+    winBefore < 90 &&
+    winAfter >= 52
+  ) {
+    return { classification: 'brilliant', accuracy: input.isEngineBest ? 100 : accuracy, winLoss };
   }
 
-  // Great: only-move saving or winning the game
-  if (winLoss <= 1.5 && (input.secondBestGap ?? 0) >= 15) {
-    return { classification: 'great', accuracy: Math.max(accuracy, 97), winLoss };
+  // Great: only-move saving or winning a non-trivial position
+  if (
+    (input.isEngineBest || winLoss <= 0.5) &&
+    (input.secondBestGap ?? 0) >= 12 &&
+    winBefore < 92 &&
+    winAfter >= 45
+  ) {
+    return { classification: 'great', accuracy: input.isEngineBest ? 100 : accuracy, winLoss };
   }
 
-  if (input.isEngineBest || winLoss <= 1.0) {
-    return { classification: 'best', accuracy: Math.max(accuracy, 96), winLoss };
+  if (input.isEngineBest || winLoss <= 0.3) {
+    return { classification: 'best', accuracy: input.isEngineBest ? 100 : accuracy, winLoss };
   }
 
-  if (winLoss <= 3.0) {
+  if (winLoss <= 2.2) {
     return { classification: 'excellent', accuracy, winLoss };
   }
 
@@ -250,8 +272,10 @@ export function estimatePerformanceElo(
   botElo: number,
   result: 'win' | 'loss' | 'draw',
 ): number {
-  const accBase = 400 + Math.pow(Math.max(0, Math.min(100, accuracy)) / 100, 1.8) * 2100;
-  const resultAdj = result === 'win' ? 120 : result === 'loss' ? -120 : 0;
-  const blended = accBase * 0.65 + (botElo + resultAdj) * 0.35;
-  return Math.max(300, Math.min(2800, Math.round(blended / 25) * 25));
+  const accClamped = Math.max(0, Math.min(100, accuracy));
+  const accBase = 350 + Math.pow(accClamped / 100, 2.2) * 2050;
+  const resultAdj = result === 'win' ? 150 : result === 'loss' ? -180 : 0;
+  const blended = accBase * 0.5 + (botElo + resultAdj) * 0.5;
+  const lossCap = result === 'loss' ? botElo + 300 : 2800;
+  return Math.max(300, Math.min(lossCap, Math.round(blended / 25) * 25));
 }

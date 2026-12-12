@@ -2,6 +2,8 @@ import { describe, expect, it } from 'vitest';
 import {
   accuracyFromWinLoss,
   classifyMove,
+  computeGameAccuracy,
+  estimatePerformanceElo,
   formatScore,
   scoreToWinPercent,
 } from '../moveClassifier';
@@ -112,5 +114,36 @@ describe('moveClassifier', () => {
     });
     expect(resB.classification).toBe('best');
     expect(resB.accuracy).toBe(100);
+  });
+
+  it('enforces Chess.com-like strictness: penalizes blunders in game accuracy, rejects trivial Brilliant, and separates non-best moves from Best', () => {
+    // Non-engine-best move losing ~1.2% win probability should be Excellent, not Best
+    const nonBest = classifyMove({
+      color: 'w',
+      evalBefore: { type: 'cp', value: 50 },
+      evalAfter: { type: 'cp', value: 35 }, // ~1.4% winLoss
+      isBook: false,
+      isEngineBest: false,
+    });
+    expect(nonBest.classification).toBe('excellent');
+
+    // Sacrifice when ALREADY completely winning (+8.0 -> winBefore > 90%) is NOT Brilliant
+    const alreadyWinningSac = classifyMove({
+      color: 'w',
+      evalBefore: { type: 'cp', value: 850 },
+      evalAfter: { type: 'cp', value: 850 },
+      isBook: false,
+      isEngineBest: true,
+      isSacrifice: true,
+    });
+    expect(alreadyWinningSac.classification).toBe('best');
+
+    // Blended game accuracy pulls down noticeably when a game contains a big blunder
+    const blended = computeGameAccuracy([98, 95, 92, 85, 15]);
+    expect(blended).toBeLessThan(65);
+    expect(blended).toBeGreaterThan(50);
+
+    // Losing to an 1100 bot cannot estimate 1850 ELO
+    expect(estimatePerformanceElo(85, 1100, 'loss')).toBeLessThanOrEqual(1400);
   });
 });

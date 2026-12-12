@@ -26,7 +26,7 @@ import { CoachPanel } from '../components/CoachPanel';
 import { AiCoachBox } from '../components/AiCoachBox';
 import { explainMove, uciSequenceToSan, uciToSan } from '../engine/coachEngine';
 import { formatScore } from '../engine/moveClassifier';
-import { stockfishService } from '../engine/stockfishWorker';
+import { isFenLegallyPlayable, stockfishService } from '../engine/stockfishWorker';
 import { playChessSound } from '../utils/sound';
 
 interface AnalysisBoardPageProps {
@@ -72,7 +72,14 @@ export function validateAndNormalizeFen(
   }
   try {
     const c = new Chess(trimmed);
-    return { ok: true, fen: c.fen() };
+    const normalized = c.fen();
+    if (!isFenLegallyPlayable(normalized)) {
+      return {
+        ok: false,
+        error: 'Posisi FEN tidak legal: Raja pihak yang bukan gilirannya sudah dalam kondisi skak.',
+      };
+    }
+    return { ok: true, fen: normalized };
   } catch {
     return {
       ok: false,
@@ -194,11 +201,16 @@ export function AnalysisBoardPage({
 
     void stockfishService
       .analyzePosition(current.fen, {
-        depth: 15,
-        movetimeMs: 420,
+        depth: 20,
+        movetimeMs: 3000,
         multiPv: 3,
         skillLevel: 20,
         signal: ctrl.signal,
+        onUpdate: (partial) => {
+          if (ctrl.signal.aborted) return;
+          setLines(partial.lines.slice(0, 3));
+          setTopScore(partial.topScore);
+        },
       })
       .then((res) => {
         if (ctrl.signal.aborted) return;
@@ -550,7 +562,9 @@ export function AnalysisBoardPage({
                 Top 3 Garis Stockfish 19 (Klik untuk Mainkan)
               </div>
               {analyzing && (
-                <span className="text-xs font-bold text-[#95c95e]">Menganalisis...</span>
+                <span className="font-mono-num text-xs font-bold text-[#95c95e]">
+                  {lines[0] ? `Menganalisis d${lines[0].depth}/20...` : 'Menganalisis...'}
+                </span>
               )}
             </div>
 

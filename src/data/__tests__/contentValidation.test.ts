@@ -5,6 +5,7 @@ import { LOCAL_PUZZLES, PUZZLE_THEME_LABELS } from '../puzzles';
 import { OPENINGS } from '../openings';
 import { ENDGAMES } from '../endgames';
 import { ECO_BOOK } from '../ecoBook';
+import { isFenLegallyPlayable } from '../../engine/stockfishWorker';
 import { fetchDailyPuzzle } from '../../services/lichessPuzzle';
 
 describe('Mechanical Chess Content Validation', () => {
@@ -13,6 +14,7 @@ describe('Mechanical Chess Content Validation', () => {
     for (const lesson of LESSONS) {
       expect(lesson.steps.length).toBeGreaterThan(0);
       for (const step of lesson.steps) {
+        expect(isFenLegallyPlayable(step.fen), `Lesson ${lesson.id} step ${step.id} illegal check FEN`).toBe(true);
         for (const uci of step.acceptedMoves) {
           const c = new Chess(step.fen);
           const m = c.move({
@@ -50,6 +52,7 @@ describe('Mechanical Chess Content Validation', () => {
         themeCounts[t] = (themeCounts[t] ?? 0) + 1;
       }
       const c = new Chess(pz.fen);
+      expect(isFenLegallyPlayable(pz.fen), `Puzzle ${pz.id} illegal check FEN`).toBe(true);
       expect(pz.movesUci.length, `Puzzle ${pz.id} has moves`).toBeGreaterThan(0);
       for (const uci of pz.movesUci) {
         const m = c.move({
@@ -68,8 +71,9 @@ describe('Mechanical Chess Content Validation', () => {
     }
   });
 
-  it('verifies all 16 openings have legal UCI lines matching their documented SAN labels', () => {
+  it('verifies all 16 openings and all named variations have legal UCI lines matching their documented SAN labels', () => {
     expect(OPENINGS.length).toBe(16);
+    let totalLines = 0;
     for (const op of OPENINGS) {
       const c = new Chess();
       for (const node of op.line) {
@@ -81,12 +85,33 @@ describe('Mechanical Chess Content Validation', () => {
         expect(m, `Opening ${op.id} illegal move ${node.uci}`).toBeTruthy();
         expect(m?.san, `Opening ${op.id} SAN mismatch`).toBe(node.san);
       }
+      totalLines += 1;
+
+      const varIds = new Set<string>();
+      for (const v of op.variations ?? []) {
+        expect(varIds.has(v.id), `Duplicate variation ${op.id}:${v.id}`).toBe(false);
+        varIds.add(v.id);
+        expect(v.line.length, `Variation ${op.id}:${v.id} must have >= 6 plies`).toBeGreaterThanOrEqual(6);
+        const vc = new Chess();
+        for (const node of v.line) {
+          const vm = vc.move({
+            from: node.uci.slice(0, 2),
+            to: node.uci.slice(2, 4),
+            promotion: node.uci[4] as PieceSymbol | undefined,
+          });
+          expect(vm, `Variation ${op.id}:${v.id} illegal move ${node.uci}`).toBeTruthy();
+          expect(vm?.san, `Variation ${op.id}:${v.id} SAN mismatch`).toBe(node.san);
+        }
+        totalLines += 1;
+      }
     }
+    expect(totalLines).toBeGreaterThanOrEqual(40);
   });
 
   it('verifies all 14 endgames have valid FENs matching userColor to move', () => {
     expect(ENDGAMES.length).toBe(14);
     for (const eg of ENDGAMES) {
+      expect(isFenLegallyPlayable(eg.fen), `Endgame ${eg.id} illegal check FEN`).toBe(true);
       const c = new Chess(eg.fen);
       expect(c.turn(), `Endgame ${eg.id} turn mismatch`).toBe(eg.userColor);
       expect(c.isGameOver(), `Endgame ${eg.id} already over`).toBe(false);

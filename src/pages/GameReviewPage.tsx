@@ -117,8 +117,9 @@ export function GameReviewPage({
   const [orientation, setOrientation] = useState<PieceColor>('w');
 
   // Interactive sub-modes on top of the immutable mainline review:
-  // 1) "Show Moves" (PV walkthrough)
+  // 1) "Show Moves" (PV walkthrough) + live Stockfish Eval Bar per PV step
   const [showPvIndex, setShowPvIndex] = useState<number | null>(null);
+  const [pvEvalScore, setPvEvalScore] = useState<EngineScore | null>(null);
   // 2) "What-If" free sideline exploration (both sides movable, full undo stack, auto best-reply helper)
   const [whatIfState, setWhatIfState] = useState<{
     anchorPly: number;
@@ -224,8 +225,62 @@ export function GameReviewPage({
   const exitSubModes = () => {
     whatIfAbortRef.current?.abort();
     setShowPvIndex(null);
+    setPvEvalScore(null);
     setWhatIfState(null);
   };
+
+  // Compute live Stockfish eval whenever stepping through Show Moves (PV) so the Eval Bar updates on every step
+  const showPvFen = useMemo(() => {
+    if (showPvIndex === null || !currentPlyData) return null;
+    const c = new Chess(currentPlyData.fenBefore);
+    const pv = currentPlyData.pvUci.slice(0, 6);
+    for (let i = 0; i <= showPvIndex && i < pv.length; i++) {
+      const u = pv[i];
+      try {
+        if (!c.move({ from: u.slice(0, 2), to: u.slice(2, 4), promotion: u[4] as PieceSymbol | undefined })) {
+          break;
+        }
+      } catch {
+        break;
+      }
+    }
+    return c.fen();
+  }, [showPvIndex, currentPlyData]);
+
+  useEffect(() => {
+    if (!showPvFen) {
+      setPvEvalScore(null);
+      return;
+    }
+    const board = new Chess(showPvFen);
+    if (board.isCheckmate()) {
+      setPvEvalScore({ type: 'mate', value: board.turn() === 'w' ? -1 : 1, delivered: true });
+      return;
+    }
+    if (board.isDraw()) {
+      setPvEvalScore({ type: 'cp', value: 0 });
+      return;
+    }
+    whatIfAbortRef.current?.abort();
+    const ctrl = new AbortController();
+    whatIfAbortRef.current = ctrl;
+    void stockfishService
+      .analyzePosition(showPvFen, {
+        depth: 12,
+        movetimeMs: 220,
+        signal: ctrl.signal,
+        onUpdate: (partial) => {
+          if (!ctrl.signal.aborted) setPvEvalScore(partial.topScore);
+        },
+      })
+      .then((res) => {
+        if (!ctrl.signal.aborted) setPvEvalScore(res.topScore);
+      })
+      .catch(() => {
+        // Ignore abort
+      });
+    return () => ctrl.abort();
+  }, [showPvFen]);
 
   // Compute displayed FEN, lastMove, arrows, badge, evalScore based on active mode
   const displayView = useMemo(() => {
@@ -278,14 +333,16 @@ export function GameReviewPage({
     // Mode B: What-If Free Exploration (always allows moving BOTH sides!)
     if (whatIfState) {
       const top = whatIfState.history[whatIfState.history.length - 1];
+      const baseArrows = top.feedback?.arrows ?? [];
       const replyArrow: BoardArrow[] =
-        top.bestReplyUci && top.bestReplyUci.length >= 4 && (!top.feedback || top.feedback.arrows.length === 0)
+        top.bestReplyUci && top.bestReplyUci.length >= 4
           ? [{ from: top.bestReplyUci.slice(0, 2), to: top.bestReplyUci.slice(2, 4), color: 'blue' }]
           : [];
+      const hasReplyAlready = replyArrow.length > 0 && baseArrows.some((a) => a.from === replyArrow[0].from && a.to === replyArrow[0].to);
       return {
         fen: top.fen,
         lastMove: top.lastMove,
-        arrows: top.feedback?.arrows.length ? top.feedback.arrows : replyArrow,
+        arrows: hasReplyAlready ? baseArrows : [...baseArrows, ...replyArrow],
         hintSquares: [],
         badge: null,
         score: top.score,
@@ -322,7 +379,7 @@ export function GameReviewPage({
         arrows,
         hintSquares: [],
         badge: null,
-        score: currentPlyData.evalBefore,
+        score: pvEvalScore ?? currentPlyData.evalBefore,
         interactive: true,
         allowedColor: 'both' as const,
       };
@@ -352,7 +409,7 @@ export function GameReviewPage({
       interactive: Boolean(review),
       allowedColor: 'both' as const,
     };
-  }, [retryMode, review, whatIfState, showPvIndex, currentPlyData]);
+  }, [retryMode, review, whatIfState, showPvIndex, pvEvalScore, currentPlyData]);
 
   // Handle board move: either Retry Mistakes verification OR What-If live exploration
   const handleBoardMove = async (from: string, to: string, promotion?: 'q' | 'r' | 'b' | 'n') => {
@@ -484,8 +541,23 @@ export function GameReviewPage({
 
     try {
       const [beforeRes, afterRes] = await Promise.all([
-        stockfishService.analyzePosition(baseFen, { depth: 10, movetimeMs: 140, signal: ctrl.signal }),
-        stockfishService.analyzePosition(fenAfter, { depth: 11, movetimeMs: 170, signal: ctrl.signal }),
+        stockfishService.analyzePosition(baseFen, { depth: 11, movetimeMs: 160, signal: ctrl.signal }),
+        stockfishService.analyzePosition(fenAfter, {
+          depth: 13,
+          movetimeMs: 280,
+          signal: ctrl.signal,
+          onUpdate: (partial) => {
+            if (ctrl.signal.aborted) return;
+            setWhatIfState((prev) => {
+              if (!prev) return null;
+              const lastIdx = prev.history.length - 1;
+              if (prev.history[lastIdx]?.fen !== fenAfter) return prev;
+              const updated = [...prev.history];
+              updated[lastIdx] = { ...updated[lastIdx], score: partial.topScore };
+              return { ...prev, history: updated };
+            });
+          },
+        }),
       ]);
       if (ctrl.signal.aborted) return true;
 

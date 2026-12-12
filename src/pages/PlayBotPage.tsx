@@ -163,14 +163,19 @@ export function PlayBotPage({
     if (!c.isGameOver()) return false;
     if (c.isCheckmate()) {
       const winner: PieceColor = c.turn() === 'w' ? 'b' : 'w';
+      setLiveScore({ type: 'mate', value: winner === 'w' ? 1 : -1, delivered: true });
       finalizeGame(winner === userColor ? 'win' : 'loss', 'Skakmat');
     } else if (c.isStalemate()) {
+      setLiveScore({ type: 'cp', value: 0 });
       finalizeGame('draw', 'Pat (Stalemate)');
     } else if (c.isThreefoldRepetition()) {
+      setLiveScore({ type: 'cp', value: 0 });
       finalizeGame('draw', 'Pengulangan 3 kali');
     } else if (c.isInsufficientMaterial()) {
+      setLiveScore({ type: 'cp', value: 0 });
       finalizeGame('draw', 'Material tidak cukup');
     } else {
+      setLiveScore({ type: 'cp', value: 0 });
       finalizeGame('draw', 'Seri (Aturan 50 langkah)');
     }
     return true;
@@ -210,6 +215,8 @@ export function PlayBotPage({
       setMovesSan(movesSanRef.current);
       setFen(c.fen());
       setLastMove({ from: moved.from, to: moved.to });
+      setArrows([]);
+      setHintSquares([]);
 
       if (timePreset !== 'none') {
         const inc = TIME_PRESETS[timePreset].inc;
@@ -229,9 +236,14 @@ export function PlayBotPage({
       if (activeMode === 'coach') {
         const postBotFen = c.fen();
         const evalRes = await stockfishService.analyzePosition(postBotFen, {
-          depth: 10,
-          movetimeMs: 140,
+          depth: 15,
+          movetimeMs: 700,
           signal: ctrl.signal,
+          onUpdate: (partial) => {
+            if (!ctrl.signal.aborted) {
+              setLiveScore(partial.topScore);
+            }
+          },
         });
         if (!ctrl.signal.aborted) {
           cachedBeforeRef.current = {
@@ -358,6 +370,32 @@ export function PlayBotPage({
 
     if (fresh.turn() !== initialOpening.side) {
       void triggerBotTurn(selectedBot, initialOpening.side, 'coach');
+    } else {
+      const startFen = fresh.fen();
+      const ctrl = new AbortController();
+      abortRef.current = ctrl;
+      void stockfishService
+        .analyzePosition(startFen, {
+          depth: 12,
+          movetimeMs: 220,
+          signal: ctrl.signal,
+          onUpdate: (partial) => {
+            if (!ctrl.signal.aborted) setLiveScore(partial.topScore);
+          },
+        })
+        .then((evalRes) => {
+          if (ctrl.signal.aborted) return;
+          cachedBeforeRef.current = {
+            fen: startFen,
+            topScore: evalRes.topScore,
+            bestMove: evalRes.bestMove,
+            pvUci: evalRes.lines[0]?.uciMoves ?? [],
+          };
+          setLiveScore(evalRes.topScore);
+        })
+        .catch(() => {
+          // Ignore abort
+        });
     }
   }, [initialOpening, onClearInitialOpening]);
 
@@ -430,21 +468,27 @@ export function PlayBotPage({
           beforeBestMove = cached.bestMove;
           beforePv = cached.pvUci;
           afterEval = await stockfishService.analyzePosition(c.fen(), {
-            depth: 10,
-            movetimeMs: 150,
+            depth: 12,
+            movetimeMs: 220,
             signal: ctrl.signal,
+            onUpdate: (partial) => {
+              if (!ctrl.signal.aborted) setLiveScore(partial.topScore);
+            },
           });
         } else {
           const [beforeBest, afterRes] = await Promise.all([
             stockfishService.analyzePosition(fenBefore, {
-              depth: 10,
-              movetimeMs: 140,
+              depth: 11,
+              movetimeMs: 160,
               signal: ctrl.signal,
             }),
             stockfishService.analyzePosition(c.fen(), {
-              depth: 10,
-              movetimeMs: 150,
+              depth: 12,
+              movetimeMs: 220,
               signal: ctrl.signal,
+              onUpdate: (partial) => {
+                if (!ctrl.signal.aborted) setLiveScore(partial.topScore);
+              },
             }),
           ]);
           beforeScore = beforeBest.topScore;
@@ -537,6 +581,24 @@ export function PlayBotPage({
       arrows: [],
       motifTags: ['Retry'],
     });
+    const undoFen = c.fen();
+    const ctrl = new AbortController();
+    abortRef.current = ctrl;
+    void stockfishService
+      .analyzePosition(undoFen, { depth: 10, movetimeMs: 140, signal: ctrl.signal })
+      .then((evalRes) => {
+        if (ctrl.signal.aborted) return;
+        cachedBeforeRef.current = {
+          fen: undoFen,
+          topScore: evalRes.topScore,
+          bestMove: evalRes.bestMove,
+          pvUci: evalRes.lines[0]?.uciMoves ?? [],
+        };
+        setLiveScore(evalRes.topScore);
+      })
+      .catch(() => {
+        // Ignore abort
+      });
   };
 
   const handleRequestHint = async () => {
@@ -577,6 +639,7 @@ export function PlayBotPage({
         pvUci: res.lines[0]?.uciMoves,
       });
 
+      setLiveScore(res.topScore);
       setHintSquares([fromSq]);
       setArrows([{ from: fromSq, to: toSq, color: 'green' }, ...fb.arrows.filter((a) => a.color !== 'green')]);
       setCoachFeedback({

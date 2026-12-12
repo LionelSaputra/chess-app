@@ -34,6 +34,37 @@ interface SettingsPageProps {
 
 const PROVIDER_LIST: LlmProvider[] = ['gemini', 'openai', 'anthropic', 'openrouter', 'groq', 'ollama', 'custom'];
 
+function ToggleSwitch({
+  checked,
+  onChange,
+  ariaLabel,
+}: {
+  checked: boolean;
+  onChange: (next: boolean) => void;
+  ariaLabel: string;
+}) {
+  return (
+    <button
+      type="button"
+      role="switch"
+      aria-checked={checked}
+      aria-label={ariaLabel}
+      onClick={() => onChange(!checked)}
+      className={`relative inline-flex h-6 w-11 shrink-0 cursor-pointer items-center rounded-full border transition-colors focus:outline-none focus-visible:ring-2 focus-visible:ring-[#81b64c] focus-visible:ring-offset-2 focus-visible:ring-offset-[#262522] ${
+        checked
+          ? 'border-[#81b64c] bg-[#81b64c]'
+          : 'border-[#54504a] bg-[#1f1e1b]'
+      }`}
+    >
+      <span
+        className={`pointer-events-none inline-block h-4 w-4 transform rounded-full bg-white shadow transition-transform duration-200 ${
+          checked ? 'translate-x-[22px]' : 'translate-x-[3px]'
+        }`}
+      />
+    </button>
+  );
+}
+
 export function SettingsPage({ settings, onUpdateSettings, onResetProgress }: SettingsPageProps) {
   const [aiCfg, setAiCfg] = useState<AiCoachConfig>(() => loadAiConfig());
   const [apiKey, setApiKey] = useState<string>(() => loadAiApiKey());
@@ -144,87 +175,82 @@ export function SettingsPage({ settings, onUpdateSettings, onResetProgress }: Se
 
         {/* Toggles */}
         <div className="divide-y divide-[#3a3733] border-t border-[#3a3733] pt-2">
-          <label className="flex cursor-pointer items-center justify-between gap-3 py-3">
+          <div className="flex items-center justify-between gap-4 py-3">
             <div className="flex items-center gap-2.5">
               {settings.soundEnabled ? (
-                <Volume2 className="h-4 w-4 text-[#95c95e]" />
+                <Volume2 className="h-4 w-4 shrink-0 text-[#95c95e]" />
               ) : (
-                <VolumeX className="h-4 w-4 text-[#b5b1a9]" />
+                <VolumeX className="h-4 w-4 shrink-0 text-[#b5b1a9]" />
               )}
               <div>
                 <div className="text-sm font-bold text-white">Suara Bidak & Feedback</div>
                 <div className="text-xs text-[#c4c0b9]">Efek audio ringan saat melangkah, makan bidak, dan skak.</div>
               </div>
             </div>
-            <input
-              type="checkbox"
+            <ToggleSwitch
               checked={settings.soundEnabled}
-              onChange={(e) => onUpdateSettings({ ...settings, soundEnabled: e.target.checked })}
-              className="h-4 w-4 accent-[#81b64c]"
+              onChange={(checked) => onUpdateSettings({ ...settings, soundEnabled: checked })}
+              ariaLabel="Suara Bidak & Feedback"
             />
-          </label>
+          </div>
 
-          <label className="flex cursor-pointer items-center justify-between gap-3 py-3">
+          <div className="flex items-center justify-between gap-4 py-3">
             <div>
               <div className="text-sm font-bold text-white">Tampilkan Eval Bar di Mode Coach</div>
               <div className="text-xs text-[#c4c0b9]">Memperlihatkan batang evaluasi keunggulan Stockfish saat latihan.</div>
             </div>
-            <input
-              type="checkbox"
+            <ToggleSwitch
               checked={settings.showEvalBarInCoach}
-              onChange={(e) => onUpdateSettings({ ...settings, showEvalBarInCoach: e.target.checked })}
-              className="h-4 w-4 accent-[#81b64c]"
+              onChange={(checked) => onUpdateSettings({ ...settings, showEvalBarInCoach: checked })}
+              ariaLabel="Tampilkan Eval Bar di Mode Coach"
             />
-          </label>
+          </div>
 
-          <label className="flex cursor-pointer items-center justify-between gap-3 py-3">
+          <div className="flex items-center justify-between gap-4 py-3">
             <div>
               <div className="text-sm font-bold text-white">Tampilkan Koordinat Papan (a–h, 1–8)</div>
               <div className="text-xs text-[#c4c0b9]">Membantu pemula menghafal notasi aljabar catur.</div>
             </div>
-            <input
-              type="checkbox"
+            <ToggleSwitch
               checked={settings.showCoordinates}
-              onChange={(e) => onUpdateSettings({ ...settings, showCoordinates: e.target.checked })}
-              className="h-4 w-4 accent-[#81b64c]"
+              onChange={(checked) => onUpdateSettings({ ...settings, showCoordinates: checked })}
+              ariaLabel="Tampilkan Koordinat Papan"
             />
-          </label>
+          </div>
 
-          <label className="flex cursor-pointer items-center justify-between gap-3 py-3">
+          <div className="flex items-center justify-between gap-4 py-3">
             <div>
               <div className="text-sm font-bold text-white">Aktifkan Premove</div>
               <div className="text-xs text-[#c4c0b9]">
                 Antrekan langkah Anda saat lawan/bot sedang berpikir (klik kanan atau klik petak kosong untuk membatalkan).
               </div>
             </div>
-            <input
-              type="checkbox"
+            <ToggleSwitch
               checked={settings.allowPremove}
-              onChange={(e) => onUpdateSettings({ ...settings, allowPremove: e.target.checked })}
-              className="h-4 w-4 accent-[#81b64c]"
+              onChange={(checked) => onUpdateSettings({ ...settings, allowPremove: checked })}
+              ariaLabel="Aktifkan Premove"
             />
-          </label>
+          </div>
 
-          <label className="flex cursor-pointer items-center justify-between gap-3 py-3">
+          <div className="flex items-center justify-between gap-4 py-3">
             <div>
               <div className="text-sm font-bold text-white">Gambar Panah & Sorot Petak (Klik Kanan)</div>
               <div className="text-xs text-[#c4c0b9]">
                 Klik kanan petak = sorot, tahan klik kanan & geser = panah (Shift=Hijau, Alt=Biru, Ctrl=Merah). Hapus: drag ulang panah yang sama/sebaliknya, klik kiri papan, atau tekan Esc.
               </div>
             </div>
-            <input
-              type="checkbox"
+            <ToggleSwitch
               checked={settings.allowArrows}
-              onChange={(e) => onUpdateSettings({ ...settings, allowArrows: e.target.checked })}
-              className="h-4 w-4 accent-[#81b64c]"
+              onChange={(checked) => onUpdateSettings({ ...settings, allowArrows: checked })}
+              ariaLabel="Gambar Panah & Sorot Petak"
             />
-          </label>
+          </div>
         </div>
       </section>
 
       {/* BYOK AI/LLM Coach Configuration */}
       <section className="arena-panel space-y-4 rounded-2xl p-5">
-        <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
             <h2 className="flex items-center gap-2 text-base font-extrabold text-white">
               <Bot className="h-4 w-4 text-[#38bdf8]" />
@@ -234,19 +260,18 @@ export function SettingsPage({ settings, onUpdateSettings, onResetProgress }: Se
               Aktifkan untuk tanya-jawab bebas di Game Review & Live Coach. Setiap jawaban di-ground oleh evaluasi Stockfish 19 agar bebas halusinasi.
             </p>
           </div>
-          <label className="inline-flex cursor-pointer items-center gap-2 rounded-xl border border-[#45413c] bg-[#302e2b] px-3.5 py-2 text-xs font-extrabold text-white">
-            <input
-              type="checkbox"
+          <div className="inline-flex items-center gap-2.5 rounded-xl border border-[#45413c] bg-[#302e2b] px-3.5 py-2 text-xs font-extrabold text-white">
+            <span>{aiCfg.enabled ? 'AI Coach Aktif' : 'AI Coach Nonaktif'}</span>
+            <ToggleSwitch
               checked={aiCfg.enabled}
-              onChange={(e) => {
-                const next = { ...aiCfg, enabled: e.target.checked };
+              onChange={(checked) => {
+                const next = { ...aiCfg, enabled: checked };
                 setAiCfg(next);
                 saveAiConfig(next);
               }}
-              className="h-4 w-4 accent-[#81b64c]"
+              ariaLabel="Aktifkan AI Coach"
             />
-            Aktifkan AI Coach
-          </label>
+          </div>
         </div>
 
         {/* Provider Presets */}
@@ -396,23 +421,21 @@ export function SettingsPage({ settings, onUpdateSettings, onResetProgress }: Se
             </button>
           </div>
 
-          <label className="mt-2.5 flex cursor-pointer items-start gap-2 text-xs text-[#d2cec7]">
-            <input
-              type="checkbox"
+          <div className="mt-3 flex items-center justify-between gap-3 rounded-xl border border-[#3a3733] bg-[#262522] px-3 py-2.5 text-xs text-[#d2cec7]">
+            <span>
+              Simpan key permanen di <code className="font-mono-num text-white">localStorage</code> browser ini (default aman: hanya sesi aktif di <code className="font-mono-num text-white">sessionStorage</code>).
+            </span>
+            <ToggleSwitch
               checked={aiCfg.persistKey}
-              onChange={(e) => {
-                const nextPersist = e.target.checked;
+              onChange={(nextPersist) => {
                 const next = { ...aiCfg, persistKey: nextPersist };
                 setAiCfg(next);
                 saveAiConfig(next);
                 saveAiApiKey(apiKey, nextPersist);
               }}
-              className="mt-0.5 h-3.5 w-3.5 accent-[#81b64c]"
+              ariaLabel="Simpan API key permanen di localStorage"
             />
-            <span>
-              Simpan key permanen di <code className="font-mono-num text-white">localStorage</code> browser ini (default aman: hanya sesi aktif di <code className="font-mono-num text-white">sessionStorage</code>).
-            </span>
-          </label>
+          </div>
           <div className="mt-2 flex items-start gap-2 rounded-xl bg-[#1f1e1b] p-3 text-xs text-[#c4c0b9]">
             <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0 text-amber-400" />
             <span>

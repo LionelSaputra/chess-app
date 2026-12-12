@@ -165,6 +165,22 @@ export interface OpeningMoveNode {
   arrows?: BoardArrow[];
 }
 
+export type OpeningStyleTag = 'Agresif' | 'Solid' | 'Tajam' | 'Posisional' | 'Gambit';
+
+export interface OpeningVariation {
+  id: string;
+  name: string;
+  eco?: string;
+  style: OpeningStyleTag;
+  whenToUse: string;
+  keyIdea: string;
+  commonTrap?: string;
+  pros?: string[];
+  cons?: string[];
+  keySquares?: string[];
+  line: OpeningMoveNode[];
+}
+
 export interface OpeningItem {
   id: string;
   eco: string;
@@ -174,7 +190,14 @@ export interface OpeningItem {
   summary: string;
   middlegamePlan: string;
   commonTrap: string;
+  keyGoals?: string[];
+  pawnStructure?: string;
+  pros?: string[];
+  cons?: string[];
+  keySquares?: string[];
   line: OpeningMoveNode[];
+  /** Additional named variations (e.g. Giuoco Pianissimo, Evans Gambit, Fried Liver for Italian Game). */
+  variations?: OpeningVariation[];
 }
 
 export interface EndgameItem {
