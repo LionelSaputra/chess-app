@@ -1,5 +1,11 @@
 {
   "name": "catur-coach",
+  "description": "Aplikasi web belajar catur interaktif berbahasa Indonesia (Pemula hingga Pro) berbasis Stockfish 19 WASM dan Coach Hybrid",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/LionelSaputra/chess-app.git"
+  },
   "private": true,
   "version": "0.1.0",
   "type": "module",

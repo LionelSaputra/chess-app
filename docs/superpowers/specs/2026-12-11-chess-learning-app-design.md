@@ -1,8 +1,7 @@
 # Desain Aplikasi Belajar Catur (Pemula–Pro) + Game Review & Coach Hybrid
 
 **Tanggal:** 2026-12-11
-**Status:** Draft untuk Persetujuan Pengguna (Hasil Wawancara Desain)
-**Workspace:** `c:\Users\Lione\Documents\Chess`
+**Status:** Draft Desain Awal (Fase 1)
 
 ---
 
