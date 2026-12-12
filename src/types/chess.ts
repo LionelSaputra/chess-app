@@ -16,6 +16,8 @@ export interface EngineScore {
   type: 'cp' | 'mate';
   /** Normalized from White's perspective (+ favours White, - favours Black). */
   value: number;
+  /** True when checkmate has already been delivered on the board. */
+  delivered?: boolean;
 }
 
 export interface PvLine {
@@ -109,8 +111,12 @@ export interface LessonStep {
   fen: string;
   instruction: string;
   coachIntro: string;
-  /** Accepted moves in UCI format (e.g. "e2e4", "e7e8q"). */
+  /** Accepted first moves in UCI format (e.g. "e2e4", "e7e8q"). */
   acceptedMoves: string[];
+  /** Optional guided multi-ply continuation after the accepted first move: [oppReply1, userMove2, ...]. */
+  followUpUci?: string[];
+  /** Tailored explanations for classic trap/wrong moves keyed by UCI (e.g. "d6g6"). */
+  commonWrongMoves?: Record<string, string>;
   arrows?: BoardArrow[];
   successFeedback: string;
   hintText: string;
@@ -143,11 +149,13 @@ export interface PuzzleItem {
   fen: string;
   /** UCI move sequence starting with the player's first move, alternating with opponent replies. */
   movesUci: string[];
+  /** Opponent's triggering move right before the puzzle starts (highlighted on board). */
+  setupMove?: { from: string; to: string };
   rating: number;
   themes: PuzzleTheme[];
   hint: string;
   explanation: string;
-  source: 'local' | 'lichess';
+  source: 'local' | 'lichess' | 'personal';
 }
 
 export interface OpeningMoveNode {
@@ -190,10 +198,10 @@ export interface UserProgress {
   puzzleRating: number;
   puzzlesSolved: number;
   bestPuzzleStreak: number;
+  bestPuzzleRush: number;
   solvedPuzzleIds: string[];
   completedLessonIds: string[];
   drilledOpeningIds: string[];
-  openingMistakes: Record<string, number>;
   openingReviewDue: Record<string, number>;
   completedEndgameIds: string[];
   botRecords: Record<string, { wins: number; draws: number; losses: number }>;
@@ -206,14 +214,25 @@ export interface UserSettings {
   soundEnabled: boolean;
   showEvalBarInCoach: boolean;
   showCoordinates: boolean;
+  allowPremove: boolean;
+  allowArrows: boolean;
 }
 
 export type NavTab =
   | 'dashboard'
   | 'play'
   | 'review'
+  | 'analysis'
   | 'curriculum'
   | 'puzzles'
   | 'openings'
   | 'endgames'
   | 'settings';
+
+export interface OpeningBotSetup {
+  name: string;
+  eco: string;
+  side: PieceColor;
+  movesUci: string[];
+  middlegamePlan: string;
+}

@@ -21,10 +21,10 @@ export function createDefaultProgress(): UserProgress {
     puzzleRating: 800,
     puzzlesSolved: 0,
     bestPuzzleStreak: 0,
+    bestPuzzleRush: 0,
     solvedPuzzleIds: [],
     completedLessonIds: [],
     drilledOpeningIds: [],
-    openingMistakes: {},
     openingReviewDue: {},
     completedEndgameIds: [],
     botRecords: {},
@@ -39,6 +39,8 @@ export function createDefaultSettings(): UserSettings {
     soundEnabled: true,
     showEvalBarInCoach: true,
     showCoordinates: true,
+    allowPremove: true,
+    allowArrows: true,
   };
 }
 
@@ -70,27 +72,35 @@ export function getPlayerTierLabel(progress: UserProgress): { label: string; nex
   return { label: 'Pemula', nextXp: 250 };
 }
 
-/** StorageRepository interface designed so local IndexedDB can be swapped for cloud sync later without UI rewrites. */
-export interface StorageRepository {
-  getProgress(): UserProgress;
-  saveProgress(progress: UserProgress): void;
-  getSettings(): UserSettings;
-  saveSettings(settings: UserSettings): void;
-  listGames(): Promise<SavedGame[]>;
-  getGame(id: string): Promise<SavedGame | null>;
-  saveGame(game: SavedGame): Promise<void>;
-  updateGameReview(id: string, review: GameReviewData): Promise<void>;
-  deleteGame(id: string): Promise<void>;
+export function formatClockSeconds(sec: number): string {
+  const s = Math.max(0, Math.floor(sec));
+  const m = Math.floor(s / 60);
+  const rem = s % 60;
+  return `${m}:${String(rem).padStart(2, '0')}`;
+}
+
+export function computePuzzleRatingDelta(
+  currentRating: number,
+  puzzleRating: number,
+  outcome: 'win' | 'loss',
+): number {
+  const expected = 1 / (1 + Math.pow(10, (puzzleRating - currentRating) / 400));
+  if (outcome === 'win') {
+    return Math.max(1, Math.round(24 * (1 - expected)));
+  }
+  return Math.min(-1, Math.round(24 * (0 - expected)));
 }
 
 const memoryGames = new Map<string, SavedGame>();
+let dbPromise: Promise<IDBDatabase> | null = null;
 
 function hasIndexedDB(): boolean {
   return typeof indexedDB !== 'undefined';
 }
 
 function openDb(): Promise<IDBDatabase> {
-  return new Promise((resolve, reject) => {
+  if (dbPromise) return dbPromise;
+  dbPromise = new Promise((resolve, reject) => {
     const req = indexedDB.open(DB_NAME, DB_VERSION);
     req.onupgradeneeded = () => {
       const db = req.result;
@@ -99,9 +109,23 @@ function openDb(): Promise<IDBDatabase> {
         store.createIndex('createdAt', 'createdAt', { unique: false });
       }
     };
-    req.onsuccess = () => resolve(req.result);
-    req.onerror = () => reject(req.error);
+    req.onsuccess = () => {
+      const db = req.result;
+      db.onversionchange = () => {
+        db.close();
+        dbPromise = null;
+      };
+      db.onclose = () => {
+        dbPromise = null;
+      };
+      resolve(db);
+    };
+    req.onerror = () => {
+      dbPromise = null;
+      reject(req.error);
+    };
   });
+  return dbPromise;
 }
 
 function safeLocalGet<T>(key: string, fallback: T): T {
@@ -124,7 +148,7 @@ function safeLocalSet<T>(key: string, value: T): void {
   }
 }
 
-export const localStorageRepo: StorageRepository = {
+export const localStorageRepo = {
   getProgress(): UserProgress {
     return safeLocalGet(PROGRESS_KEY, createDefaultProgress());
   },
@@ -185,9 +209,25 @@ export const localStorageRepo: StorageRepository = {
   },
 
   async updateGameReview(id: string, review: GameReviewData): Promise<void> {
-    const existing = await this.getGame(id);
-    if (!existing) return;
-    await this.saveGame({ ...existing, review });
+    if (!hasIndexedDB()) {
+      const existing = memoryGames.get(id);
+      if (existing) memoryGames.set(id, { ...existing, review });
+      return;
+    }
+    const db = await openDb();
+    return new Promise((resolve, reject) => {
+      const tx = db.transaction(GAMES_STORE, 'readwrite');
+      const store = tx.objectStore(GAMES_STORE);
+      const getReq = store.get(id);
+      getReq.onsuccess = () => {
+        const existing = getReq.result as SavedGame | undefined;
+        if (existing) {
+          store.put({ ...existing, review });
+        }
+      };
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+    });
   },
 
   async deleteGame(id: string): Promise<void> {

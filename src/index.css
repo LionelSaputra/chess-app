@@ -1,25 +1,193 @@
 @import "tailwindcss";
 
+@font-face {
+  font-family: "Figtree";
+  font-style: normal;
+  font-weight: 300 900;
+  font-display: swap;
+  src: url("/fonts/figtree-latin-ext.woff2") format("woff2");
+  unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C4, U+2113, U+2C60-2C7F, U+A720-A7FF;
+}
+
+@font-face {
+  font-family: "Figtree";
+  font-style: normal;
+  font-weight: 300 900;
+  font-display: swap;
+  src: url("/fonts/figtree-latin.woff2") format("woff2");
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+
+@font-face {
+  font-family: "JetBrains Mono";
+  font-style: normal;
+  font-weight: 400 700;
+  font-display: swap;
+  src: url("/fonts/jetbrains-mono-latin-ext.woff2") format("woff2");
+  unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C4, U+2113, U+2C60-2C7F, U+A720-A7FF;
+}
+
+@font-face {
+  font-family: "JetBrains Mono";
+  font-style: normal;
+  font-weight: 400 700;
+  font-display: swap;
+  src: url("/fonts/jetbrains-mono-latin.woff2") format("woff2");
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+
+:root {
+  --arena-bg: #302e2b;
+  --arena-rail: #262522;
+  --arena-surface: #383531;
+  --arena-surface-hover: #423e39;
+  --arena-inset: #1f1e1b;
+  --arena-border: #45413c;
+  --arena-text: #f8f7f4;
+  --arena-text-muted: #c4c0b9;
+  --arena-text-subtle: #9e9a92;
+  --brand-green: #81b64c;
+  --brand-green-hover: #91c65b;
+  --brand-green-lip: #537a2d;
+  --brand-green-ink: #16220a;
+  --coach-bg: #1b2d3d;
+  --coach-border: #2c4c6a;
+  --coach-accent: #38bdf8;
+  --coach-text: #e4effa;
+  --tactic-amber: #f59e0b;
+  --tactic-amber-lip: #a16207;
+  --blunder-rose: #f43f5e;
+}
+
 @layer base {
   body {
-    font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
-    background-color: #161512;
-    color: #f0ece4;
+    font-family: "Figtree", system-ui, -apple-system, sans-serif;
+    background-color: var(--arena-bg);
+    color: var(--arena-text);
+    caret-color: var(--brand-green);
   }
 
-  /* Custom slim dark scrollbar */
+  ::selection {
+    background-color: rgba(129, 182, 76, 0.32);
+    color: #ffffff;
+  }
+
+  a,
+  button {
+    text-underline-offset: 3px;
+  }
+
+  :focus-visible {
+    outline: 2px solid var(--brand-green);
+    outline-offset: 2px;
+  }
+
+  /* Slim arena-matched scrollbar */
   ::-webkit-scrollbar {
-    width: 6px;
-    height: 6px;
+    width: 7px;
+    height: 7px;
   }
   ::-webkit-scrollbar-track {
-    background: #1c1a17;
+    background: var(--arena-rail);
   }
   ::-webkit-scrollbar-thumb {
-    background: #3d3a36;
-    border-radius: 3px;
+    background: #4b4741;
+    border-radius: 4px;
   }
   ::-webkit-scrollbar-thumb:hover {
-    background: #524e49;
+    background: #615c54;
   }
+}
+
+.font-mono-num {
+  font-family: "JetBrains Mono", ui-monospace, monospace;
+  font-variant-numeric: tabular-nums;
+}
+
+.arena-panel {
+  background-color: var(--arena-rail);
+  border: 1px solid #3f3c37;
+  box-shadow: 0 10px 26px rgba(0, 0, 0, 0.24);
+}
+
+.btn-arena-primary {
+  background-color: var(--brand-green);
+  color: #ffffff;
+  border-bottom: 4px solid var(--brand-green-lip);
+  box-shadow: 0 6px 16px rgba(0, 0, 0, 0.28);
+  transition:
+    background-color 140ms ease,
+    transform 120ms cubic-bezier(0.22, 1, 0.36, 1),
+    border-bottom-width 120ms ease;
+}
+
+.btn-arena-primary:hover:not(:disabled) {
+  background-color: var(--brand-green-hover);
+}
+
+.btn-arena-primary:active:not(:disabled) {
+  transform: translateY(2px);
+  border-bottom-width: 2px;
+}
+
+.btn-arena-secondary {
+  background-color: var(--arena-surface);
+  color: var(--arena-text);
+  border: 1px solid #4c4842;
+  border-bottom: 3px solid var(--arena-inset);
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.2);
+  transition:
+    background-color 140ms ease,
+    border-color 140ms ease,
+    transform 120ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.btn-arena-secondary:hover:not(:disabled) {
+  background-color: var(--arena-surface-hover);
+  border-color: #5c5750;
+}
+
+.btn-arena-secondary:active:not(:disabled) {
+  transform: translateY(1px);
+}
+
+.btn-arena-amber {
+  background-color: #e29216;
+  color: #1c1406;
+  border-bottom: 4px solid #9a5c07;
+  box-shadow: 0 6px 16px rgba(0, 0, 0, 0.25);
+  transition:
+    background-color 140ms ease,
+    transform 120ms cubic-bezier(0.22, 1, 0.36, 1),
+    border-bottom-width 120ms ease;
+}
+
+.btn-arena-amber:hover:not(:disabled) {
+  background-color: #f0a429;
+}
+
+.btn-arena-amber:active:not(:disabled) {
+  transform: translateY(2px);
+  border-bottom-width: 2px;
+}
+
+.arena-tile {
+  background-color: var(--arena-bg);
+  border: 1px solid #45413c;
+  border-bottom: 4px solid #1b1a18;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.18);
+  transition:
+    background-color 150ms ease,
+    border-color 150ms ease,
+    transform 140ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.arena-tile:hover {
+  background-color: var(--arena-surface);
+  border-color: #5b564f;
+  transform: translateY(-1px);
+}
+
+.arena-tile:active {
+  transform: translateY(1px);
 }

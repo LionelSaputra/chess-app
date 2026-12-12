@@ -24,11 +24,12 @@ interface PendingJob {
   depth?: number;
   movetimeMs?: number;
   signal?: AbortSignal;
+  cancelled?: boolean;
   resolve: (res: AnalyzeResult) => void;
   reject: (err: Error) => void;
 }
 
-function parseInfoLine(line: string, turnSign: 1 | -1): PvLine | null {
+export function parseInfoLine(line: string, turnSign: 1 | -1): PvLine | null {
   if (!line.startsWith('info ') || !line.includes(' pv ') || !line.includes(' score ')) {
     return null;
   }
@@ -97,9 +98,23 @@ class StockfishWorkerService {
         };
 
         w.onerror = (err) => {
+          const crashErr = new Error(`Gagal memuat Stockfish WASM: ${err.message || 'worker error'}`);
+          this.worker?.terminate();
+          this.worker = null;
+          this.readyPromise = null;
+          this.currentMultiPv = 1;
+          this.currentSkill = 20;
           if (!initialized) {
-            this.readyPromise = null;
-            reject(new Error(`Gagal memuat Stockfish WASM: ${err.message}`));
+            reject(crashErr);
+          }
+          if (this.activeJob) {
+            const active = this.activeJob;
+            this.activeJob = null;
+            this.activeLines.clear();
+            active.reject(crashErr);
+          }
+          while (this.queue.length > 0) {
+            this.queue.shift()!.reject(crashErr);
           }
         };
 
@@ -133,7 +148,7 @@ class StockfishWorkerService {
       this.activeJob = null;
       this.activeLines.clear();
 
-      if (job.signal?.aborted) {
+      if (job.signal?.aborted || job.cancelled) {
         job.reject(new DOMException('Analisis dibatalkan', 'AbortError'));
       } else {
         job.resolve({ bestMove, lines, topScore });
@@ -192,8 +207,9 @@ class StockfishWorkerService {
       const j = this.queue.shift()!;
       j.reject(new DOMException('Analisis dibatalkan', 'AbortError'));
     }
-    if (this.activeJob && this.worker) {
-      this.worker.postMessage('stop');
+    if (this.activeJob) {
+      this.activeJob.cancelled = true;
+      this.worker?.postMessage('stop');
     }
   }
 

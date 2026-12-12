@@ -1,11 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import {
+  computePuzzleRatingDelta,
   createDefaultProgress,
   getPlayerTierLabel,
   localStorageRepo,
   touchDailyActivity,
 } from '../repository';
-import type { SavedGame } from '../../types/chess';
+import type { GameReviewData, SavedGame } from '../../types/chess';
 
 describe('StorageRepository & progression helpers', () => {
   it('increments streak on consecutive days and resets after a gap', () => {
@@ -57,5 +58,28 @@ describe('StorageRepository & progression helpers', () => {
 
     await localStorageRepo.deleteGame('test-game-1');
     expect(await localStorageRepo.getGame('test-game-1')).toBeNull();
+
+    // Updating review on a deleted game must not resurrect it
+    const emptyReview: GameReviewData = {
+      whiteAccuracy: 90,
+      blackAccuracy: 85,
+      estimatedElo: 1000,
+      counts: {
+        w: { brilliant: 0, great: 0, best: 1, excellent: 0, good: 0, book: 0, inaccuracy: 0, mistake: 0, miss: 0, blunder: 0 },
+        b: { brilliant: 0, great: 0, best: 1, excellent: 0, good: 0, book: 0, inaccuracy: 0, mistake: 0, miss: 0, blunder: 0 },
+      },
+      plies: [],
+      analyzedAt: Date.now(),
+    };
+    await localStorageRepo.updateGameReview('test-game-1', emptyReview);
+    expect(await localStorageRepo.getGame('test-game-1')).toBeNull();
+  });
+
+  it('computes strictly positive win deltas and strictly negative loss deltas', () => {
+    expect(computePuzzleRatingDelta(1000, 1000, 'win')).toBe(12);
+    expect(computePuzzleRatingDelta(1000, 1000, 'loss')).toBe(-12);
+    expect(computePuzzleRatingDelta(800, 1400, 'win')).toBeGreaterThan(20);
+    expect(computePuzzleRatingDelta(800, 1400, 'loss')).toBeLessThan(0);
+    expect(computePuzzleRatingDelta(1400, 800, 'loss')).toBeLessThan(-20);
   });
 });

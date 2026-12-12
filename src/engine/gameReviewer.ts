@@ -89,7 +89,11 @@ export async function reviewSavedGame(
 
     if (temp.isCheckmate()) {
       const winnerSign = temp.turn() === 'w' ? -1 : 1;
-      posEvals.push({ score: { type: 'mate', value: winnerSign * 0 }, bestMove: '', pvUci: [] });
+      posEvals.push({
+        score: { type: 'mate', value: winnerSign, delivered: true },
+        bestMove: '',
+        pvUci: [],
+      });
       continue;
     }
     if (temp.isDraw()) {
@@ -205,6 +209,7 @@ export async function reviewSavedGame(
       evalAfter,
       bestMoveUci,
       pvUci,
+      refutationPvUci: posEvals[i + 1].pvUci,
       openingName: opening?.name,
     });
 

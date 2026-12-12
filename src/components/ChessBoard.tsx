@@ -2,6 +2,14 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 import { Chess, type PieceSymbol, type Square } from 'chess.js';
 import type { BoardArrow, BoardTheme, MoveClassification, PieceColor } from '../types/chess';
 import { CLASSIFICATION_META } from '../engine/moveClassifier';
+import {
+  getPremoveTargets,
+  resolveQueuedPremove,
+  toggleBoardArrow,
+  toggleSquareHighlight,
+  type QueuedPremove,
+  type SquareHighlight,
+} from '../engine/premove';
 import { ChessPiece } from './ChessPiece';
 
 interface ChessBoardProps {
@@ -15,6 +23,8 @@ interface ChessBoardProps {
   badge?: { square: string; classification: MoveClassification } | null;
   hintSquares?: string[];
   showCoordinates?: boolean;
+  allowArrows?: boolean;
+  premoveEnabled?: boolean;
   onMove?: (
     from: string,
     to: string,
@@ -47,6 +57,13 @@ const ARROW_COLOR: Record<BoardArrow['color'], string> = {
   blue: 'rgba(92, 162, 224, 0.82)',
 };
 
+const HIGHLIGHT_BG: Record<BoardArrow['color'], string> = {
+  green: 'rgba(129, 182, 76, 0.52)',
+  red: 'rgba(235, 72, 68, 0.55)',
+  yellow: 'rgba(240, 193, 92, 0.55)',
+  blue: 'rgba(92, 162, 224, 0.52)',
+};
+
 function squareCenterSvg(square: string, orientation: PieceColor): [number, number] {
   const fileIdx = FILES.indexOf(square[0]);
   const rankNum = Number(square[1]); // 1..8
@@ -66,6 +83,8 @@ export function ChessBoard({
   badge = null,
   hintSquares = [],
   showCoordinates = true,
+  allowArrows = true,
+  premoveEnabled = false,
   onMove,
 }: ChessBoardProps) {
   const boardRef = useRef<HTMLDivElement | null>(null);
@@ -81,14 +100,63 @@ export function ChessBoard({
     startX: number;
     startY: number;
     dragging: boolean;
+    mode: 'move' | 'premove';
   } | null>(null);
 
-  // Reset selection whenever position changes
+  // User right-click drawn arrows & square highlights
+  const [userArrows, setUserArrows] = useState<BoardArrow[]>([]);
+  const [userHighlights, setUserHighlights] = useState<SquareHighlight[]>([]);
+  const [drawingArrow, setDrawingArrow] = useState<{
+    from: Square;
+    to: Square;
+    color: BoardArrow['color'];
+  } | null>(null);
+
+  // Queued premove (armed during opponent's turn, auto-executed when our turn arrives)
+  const [premove, setPremove] = useState<QueuedPremove | null>(null);
+
+  // Reset transient selection & user drawings whenever position changes
   useEffect(() => {
     setSelectedSq(null);
     setPendingPromo(null);
     setDragState(null);
+    setUserArrows([]);
+    setUserHighlights([]);
+    setDrawingArrow(null);
   }, [fen]);
+
+  // Clear drawings immediately when allowArrows is toggled off in Settings
+  useEffect(() => {
+    if (!allowArrows) {
+      setUserArrows([]);
+      setUserHighlights([]);
+      setDrawingArrow(null);
+    }
+  }, [allowArrows]);
+
+  // Clear queued premove immediately when premoveEnabled turns off
+  useEffect(() => {
+    if (!premoveEnabled) {
+      setPremove(null);
+    }
+  }, [premoveEnabled]);
+
+  // Esc key clears drawn arrows, highlights, and any queued premove
+  const hasOverlayToClear = userArrows.length > 0 || userHighlights.length > 0 || premove !== null;
+  useEffect(() => {
+    if (!hasOverlayToClear) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        setUserArrows([]);
+        setUserHighlights([]);
+        setDrawingArrow(null);
+        setPremove(null);
+        setSelectedSq(null);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [hasOverlayToClear]);
 
   const chess = useMemo(() => {
     try {
@@ -97,6 +165,31 @@ export function ChessBoard({
       return new Chess();
     }
   }, [fen]);
+
+  const canPremoveNow = Boolean(
+    premoveEnabled &&
+      !pendingPromo &&
+      allowedColor !== 'both' &&
+      chess.turn() !== allowedColor &&
+      !chess.isGameOver(),
+  );
+
+  // Auto-execute (or cancel) queued premove once opponent's move lands
+  const onMoveRef = useRef(onMove);
+  onMoveRef.current = onMove;
+  useEffect(() => {
+    if (!premove) return;
+    if (fen === premove.armedFen) return;
+
+    const queued = premove;
+    setPremove(null);
+
+    if (!premoveEnabled || !interactive) return;
+    const resolved = resolveQueuedPremove(chess, queued, allowedColor);
+    if (!resolved) return;
+
+    onMoveRef.current?.(resolved.from, resolved.to, resolved.promotion);
+  }, [fen, interactive, premoveEnabled, allowedColor, chess, premove]);
 
   const checkedKingSq = useMemo(() => {
     if (!chess.inCheck()) return null;
@@ -118,6 +211,11 @@ export function ChessBoard({
     }
     return map;
   }, [chess, selectedSq, interactive]);
+
+  const premoveTargets = useMemo(() => {
+    if (!selectedSq || !canPremoveNow || allowedColor === 'both') return new Set<Square>();
+    return new Set(getPremoveTargets(chess, selectedSq, allowedColor));
+  }, [chess, selectedSq, canPremoveNow, allowedColor]);
 
   const canControlPiece = (pieceColor: PieceColor): boolean => {
     if (!interactive) return false;
@@ -141,6 +239,20 @@ export function ChessBoard({
     return true;
   };
 
+  const armPremove = (from: Square, to: Square) => {
+    if (!canPremoveNow || allowedColor === 'both') return false;
+    const valid = getPremoveTargets(chess, from, allowedColor);
+    if (!valid.includes(to)) return false;
+    setSelectedSq(null);
+    setPremove({
+      from,
+      to,
+      armedFen: fen,
+      armedFullMove: chess.moveNumber(),
+    });
+    return true;
+  };
+
   const getSquareAtPoint = (clientX: number, clientY: number): Square | null => {
     const el = boardRef.current;
     if (!el) return null;
@@ -156,26 +268,43 @@ export function ChessBoard({
     return `${file}${rank}` as Square;
   };
 
+  const dragRef = useRef(dragState);
+  dragRef.current = dragState;
+  const getSquareAtPointRef = useRef(getSquareAtPoint);
+  getSquareAtPointRef.current = getSquareAtPoint;
+  const attemptMoveRef = useRef(attemptMove);
+  attemptMoveRef.current = attemptMove;
+  const armPremoveRef = useRef(armPremove);
+  armPremoveRef.current = armPremove;
+
+  const isPointerDown = dragState !== null;
+
   useEffect(() => {
-    if (!dragState) return;
+    if (!isPointerDown) return;
     const onMovePtr = (e: PointerEvent) => {
-      const dist = Math.hypot(e.clientX - dragState.startX, e.clientY - dragState.startY);
-      setDragState((prev) =>
-        prev
-          ? {
-              ...prev,
-              x: e.clientX,
-              y: e.clientY,
-              dragging: prev.dragging || dist > 6,
-            }
-          : null,
-      );
+      const cur = dragRef.current;
+      if (!cur) return;
+      const dist = Math.hypot(e.clientX - cur.startX, e.clientY - cur.startY);
+      const next = {
+        ...cur,
+        x: e.clientX,
+        y: e.clientY,
+        dragging: cur.dragging || dist > 6,
+      };
+      dragRef.current = next;
+      setDragState(next);
     };
     const onUpPtr = (e: PointerEvent) => {
-      const targetSq = getSquareAtPoint(e.clientX, e.clientY);
-      if (dragState.dragging && targetSq && targetSq !== dragState.from) {
-        attemptMove(dragState.from, targetSq);
+      const cur = dragRef.current;
+      const targetSq = getSquareAtPointRef.current(e.clientX, e.clientY);
+      if (cur?.dragging && targetSq && targetSq !== cur.from) {
+        if (cur.mode === 'premove') {
+          armPremoveRef.current(cur.from, targetSq);
+        } else {
+          attemptMoveRef.current(cur.from, targetSq);
+        }
       }
+      dragRef.current = null;
       setDragState(null);
     };
     window.addEventListener('pointermove', onMovePtr);
@@ -184,50 +313,155 @@ export function ChessBoard({
       window.removeEventListener('pointermove', onMovePtr);
       window.removeEventListener('pointerup', onUpPtr);
     };
-  }, [dragState, orientation, chess]);
+  }, [isPointerDown]);
+
+  // Right-click drag listeners for drawing arrows & square highlights
+  const drawingArrowRef = useRef(drawingArrow);
+  drawingArrowRef.current = drawingArrow;
+  const isRightDragging = drawingArrow !== null;
+
+  useEffect(() => {
+    if (!isRightDragging) return;
+    const onRightMove = (e: PointerEvent) => {
+      const cur = drawingArrowRef.current;
+      if (!cur) return;
+      const targetSq = getSquareAtPointRef.current(e.clientX, e.clientY);
+      if (targetSq && targetSq !== cur.to) {
+        const next = { ...cur, to: targetSq };
+        drawingArrowRef.current = next;
+        setDrawingArrow(next);
+      }
+    };
+    const onRightUp = (e: PointerEvent) => {
+      const cur = drawingArrowRef.current;
+      if (cur) {
+        const targetSq = getSquareAtPointRef.current(e.clientX, e.clientY) ?? cur.to;
+        if (targetSq === cur.from) {
+          setUserHighlights((prev) => toggleSquareHighlight(prev, cur.from, cur.color));
+        } else if (targetSq) {
+          setUserArrows((prev) =>
+            toggleBoardArrow(prev, { from: cur.from, to: targetSq, color: cur.color }),
+          );
+        }
+      }
+      drawingArrowRef.current = null;
+      setDrawingArrow(null);
+    };
+    window.addEventListener('pointermove', onRightMove);
+    window.addEventListener('pointerup', onRightUp);
+    return () => {
+      window.removeEventListener('pointermove', onRightMove);
+      window.removeEventListener('pointerup', onRightUp);
+    };
+  }, [isRightDragging]);
 
   const displayFiles = orientation === 'w' ? FILES : [...FILES].reverse();
   const displayRanks = orientation === 'w' ? RANKS : [...RANKS].reverse();
   const palette = THEME_COLORS[theme];
 
   const handleSquareClick = (sq: Square) => {
-    if (!interactive || pendingPromo) return;
+    if (pendingPromo) return;
+    if (userArrows.length > 0) setUserArrows([]);
+    if (userHighlights.length > 0) setUserHighlights([]);
     const piece = chess.get(sq);
 
-    if (selectedSq) {
-      if (sq === selectedSq) {
-        if (justSelectedSqRef.current === sq) {
-          justSelectedSqRef.current = null;
+    // Normal turn interaction
+    if (interactive && (allowedColor === 'both' || chess.turn() === allowedColor)) {
+      if (selectedSq) {
+        if (sq === selectedSq) {
+          if (justSelectedSqRef.current === sq) {
+            justSelectedSqRef.current = null;
+            return;
+          }
+          setSelectedSq(null);
           return;
         }
-        setSelectedSq(null);
-        return;
+        justSelectedSqRef.current = null;
+        if (legalTargets.has(sq)) {
+          attemptMove(selectedSq, sq);
+          return;
+        }
       }
+
       justSelectedSqRef.current = null;
-      if (legalTargets.has(sq)) {
-        attemptMove(selectedSq, sq);
-        return;
+      if (piece && canControlPiece(piece.color)) {
+        setSelectedSq(sq);
+      } else {
+        setSelectedSq(null);
       }
+      return;
     }
 
-    justSelectedSqRef.current = null;
-    if (piece && canControlPiece(piece.color)) {
-      setSelectedSq(sq);
-    } else {
-      setSelectedSq(null);
+    // Premove click-to-arm interaction during opponent's turn
+    if (canPremoveNow && allowedColor !== 'both') {
+      if (selectedSq) {
+        if (sq === selectedSq) {
+          if (justSelectedSqRef.current === sq) {
+            justSelectedSqRef.current = null;
+            return;
+          }
+          setSelectedSq(null);
+          return;
+        }
+        justSelectedSqRef.current = null;
+        if (premoveTargets.has(sq)) {
+          armPremove(selectedSq, sq);
+          return;
+        }
+      }
+
+      justSelectedSqRef.current = null;
+      if (piece && piece.color === allowedColor) {
+        setSelectedSq(sq);
+      } else {
+        setSelectedSq(null);
+        setPremove(null);
+      }
     }
   };
 
   const handlePointerDown = (e: React.PointerEvent, sq: Square) => {
-    if (e.button !== 0 || !interactive || pendingPromo) return;
+    // Right-click: cancel premove cleanly (without painting a highlight) or draw arrows & highlights
+    if (e.button === 2) {
+      if (premove) {
+        setPremove(null);
+        setSelectedSq(null);
+        return;
+      }
+      if (!allowArrows) return;
+      const color: BoardArrow['color'] = e.shiftKey
+        ? 'green'
+        : e.altKey
+          ? 'blue'
+          : e.ctrlKey || e.metaKey
+            ? 'red'
+            : 'yellow';
+      const init = { from: sq, to: sq, color };
+      drawingArrowRef.current = init;
+      setDrawingArrow(init);
+      return;
+    }
+
+    if (e.button !== 0 || pendingPromo) return;
+
+    // Any left-click clears manually drawn arrows/highlights
+    if (userArrows.length > 0) setUserArrows([]);
+    if (userHighlights.length > 0) setUserHighlights([]);
+
     const piece = chess.get(sq);
-    if (!piece || !canControlPiece(piece.color)) return;
+    if (!piece) return;
+
+    const normalControl = interactive && canControlPiece(piece.color);
+    const premoveControl = canPremoveNow && allowedColor !== 'both' && piece.color === allowedColor;
+    if (!normalControl && !premoveControl) return;
+
     if (selectedSq !== sq) {
       justSelectedSqRef.current = sq;
       setSelectedSq(sq);
     } else {
       justSelectedSqRef.current = null;
     }
+
     setDragState({
       from: sq,
       piece: piece.type,
@@ -237,14 +471,32 @@ export function ChessBoard({
       startX: e.clientX,
       startY: e.clientY,
       dragging: false,
+      mode: normalControl ? 'move' : 'premove',
     });
   };
 
   const badgeMeta = badge ? CLASSIFICATION_META[badge.classification] : null;
 
+  const combinedArrows = useMemo(() => {
+    const out: BoardArrow[] = [...arrows, ...userArrows];
+    if (drawingArrow && drawingArrow.from !== drawingArrow.to) {
+      out.push(drawingArrow);
+    }
+    return out;
+  }, [arrows, userArrows, drawingArrow]);
+
+  const highlightMap = useMemo(() => {
+    const map = new Map<Square, BoardArrow['color']>();
+    for (const h of userHighlights) map.set(h.square, h.color);
+    return map;
+  }, [userHighlights]);
+
   return (
     <div
       ref={boardRef}
+      onContextMenu={(e) => {
+        if (allowArrows || premove) e.preventDefault();
+      }}
       className="relative aspect-square w-full select-none overflow-hidden rounded-lg shadow-2xl ring-1 ring-white/10 touch-none"
     >
       <div className="grid h-full w-full grid-cols-8 grid-rows-8">
@@ -256,12 +508,15 @@ export function ChessBoard({
             const piece = chess.get(sq);
             const isSelected = selectedSq === sq;
             const isLastMove = lastMove?.from === sq || lastMove?.to === sq;
+            const isPremoveSq = premove?.from === sq || premove?.to === sq;
             const isLegal = legalTargets.has(sq);
             const isCaptureTarget = legalTargets.get(sq) === true;
+            const isPremoveTarget = !isLegal && premoveTargets.has(sq);
             const isChecked = checkedKingSq === sq;
             const isHint = hintSquares.includes(sq);
             const isBeingDragged = dragState?.dragging && dragState.from === sq;
             const showBadgeHere = badge?.square === sq && badgeMeta;
+            const userHighlightColor = highlightMap.get(sq);
 
             return (
               <div
@@ -275,6 +530,19 @@ export function ChessBoard({
                 {/* Last move tint */}
                 {isLastMove && (
                   <div className="pointer-events-none absolute inset-0 bg-[#f6f669]/45" />
+                )}
+
+                {/* Queued premove crimson highlight */}
+                {isPremoveSq && (
+                  <div className="pointer-events-none absolute inset-0 bg-[#eb3b3b]/55" />
+                )}
+
+                {/* User right-click square highlight */}
+                {userHighlightColor && (
+                  <div
+                    className="pointer-events-none absolute inset-0"
+                    style={{ backgroundColor: HIGHLIGHT_BG[userHighlightColor] }}
+                  />
                 )}
 
                 {/* Selected square tint */}
@@ -330,6 +598,11 @@ export function ChessBoard({
                   <div className="pointer-events-none absolute inset-1 z-20 rounded-full border-[5px] border-black/22" />
                 )}
 
+                {/* Premove target indicator */}
+                {isPremoveTarget && (
+                  <div className="pointer-events-none absolute z-20 h-[24%] w-[24%] rounded-full bg-[#eb3b3b]/45" />
+                )}
+
                 {/* Classification badge (Chess.com style top-right circle) */}
                 {showBadgeHere && (
                   <div
@@ -346,8 +619,8 @@ export function ChessBoard({
         )}
       </div>
 
-      {/* SVG Arrows Overlay */}
-      {arrows.length > 0 && (
+      {/* SVG Arrows Overlay (engine + user-drawn arrows) */}
+      {combinedArrows.length > 0 && (
         <svg
           viewBox="0 0 800 800"
           className="pointer-events-none absolute inset-0 z-20 h-full w-full"
@@ -367,7 +640,7 @@ export function ChessBoard({
               </marker>
             ))}
           </defs>
-          {arrows.map((arrow, idx) => {
+          {combinedArrows.map((arrow, idx) => {
             if (!arrow.from || !arrow.to || arrow.from === arrow.to) return null;
             const [x1, y1] = squareCenterSvg(arrow.from, orientation);
             const [x2, y2] = squareCenterSvg(arrow.to, orientation);
@@ -383,7 +656,7 @@ export function ChessBoard({
             const ey = y2 - (dy / len) * trimEnd;
             return (
               <line
-                key={`${arrow.from}-${arrow.to}-${idx}`}
+                key={`${arrow.from}-${arrow.to}-${arrow.color}-${idx}`}
                 x1={sx}
                 y1={sy}
                 x2={ex}

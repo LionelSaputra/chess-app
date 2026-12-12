@@ -1,10 +1,11 @@
 import { Chess, type PieceSymbol } from 'chess.js';
 import type { CoachFeedback, EngineScore, MoveClassification } from '../types/chess';
-import { explainMove, uciToSan } from './coachEngine';
+import { explainMove, uciSequenceToSan, uciToSan } from './coachEngine';
 import { classifyMove, formatScore } from './moveClassifier';
 import { stockfishService } from './stockfishWorker';
 
-export type LlmProvider = 'gemini' | 'openai' | 'openrouter' | 'groq' | 'ollama';
+export type LlmProvider = 'gemini' | 'openai' | 'anthropic' | 'openrouter' | 'groq' | 'ollama' | 'custom';
+export type CustomApiFormat = 'openai' | 'anthropic' | 'gemini';
 
 export interface AiCoachConfig {
   provider: LlmProvider;
@@ -12,6 +13,8 @@ export interface AiCoachConfig {
   baseUrl: string;
   persistKey: boolean;
   enabled: boolean;
+  customLabel?: string;
+  apiFormat?: CustomApiFormat;
 }
 
 export interface LlmProviderPreset {
@@ -40,6 +43,14 @@ export const LLM_PROVIDER_PRESETS: Record<LlmProvider, LlmProviderPreset> = {
     requiresKey: true,
     hint: 'Menggunakan endpoint OpenAI Chat Completions.',
   },
+  anthropic: {
+    id: 'anthropic',
+    label: 'Anthropic Claude',
+    defaultModel: 'claude-3-5-haiku-latest',
+    defaultBaseUrl: 'https://api.anthropic.com/v1',
+    requiresKey: true,
+    hint: 'Menggunakan Anthropic Messages API (/v1/messages) dengan dukungan akses langsung browser.',
+  },
   openrouter: {
     id: 'openrouter',
     label: 'OpenRouter',
@@ -63,6 +74,14 @@ export const LLM_PROVIDER_PRESETS: Record<LlmProvider, LlmProviderPreset> = {
     defaultBaseUrl: 'http://localhost:11434/v1',
     requiresKey: false,
     hint: '100% lokal tanpa biaya! Pastikan Ollama aktif dengan OLLAMA_ORIGINS=* jika diakses dari browser.',
+  },
+  custom: {
+    id: 'custom',
+    label: 'Custom Provider',
+    defaultModel: '',
+    defaultBaseUrl: '',
+    requiresKey: false,
+    hint: 'Hubungkan endpoint OpenAI-compatible (/chat/completions), Anthropic-compatible (/messages), atau Gemini-compatible apa pun (mis. DeepSeek, LM Studio, LiteLLM, proxy lokal).',
   },
 };
 
@@ -92,10 +111,15 @@ export function loadAiConfig(): AiCoachConfig {
     const preset = LLM_PROVIDER_PRESETS[provider];
     return {
       provider,
-      model: parsed.model || preset.defaultModel,
-      baseUrl: parsed.baseUrl || preset.defaultBaseUrl,
+      model: parsed.model ?? preset.defaultModel,
+      baseUrl: parsed.baseUrl ?? preset.defaultBaseUrl,
       persistKey: Boolean(parsed.persistKey),
       enabled: Boolean(parsed.enabled),
+      customLabel: typeof parsed.customLabel === 'string' ? parsed.customLabel : undefined,
+      apiFormat:
+        parsed.apiFormat === 'gemini' || parsed.apiFormat === 'anthropic'
+          ? parsed.apiFormat
+          : 'openai',
     };
   } catch {
     return def;
@@ -161,8 +185,16 @@ export function clearAiApiKey(): void {
   }
 }
 
+export function getAiProviderLabel(cfg: AiCoachConfig): string {
+  if (cfg.provider === 'custom' && cfg.customLabel?.trim()) {
+    return cfg.customLabel.trim();
+  }
+  return LLM_PROVIDER_PRESETS[cfg.provider].label;
+}
+
 export function isAiCoachReady(cfg: AiCoachConfig, apiKey: string): boolean {
   if (!cfg.enabled) return false;
+  if (!cfg.baseUrl.trim() || !cfg.model.trim()) return false;
   const preset = LLM_PROVIDER_PRESETS[cfg.provider];
   return !preset.requiresKey || apiKey.trim().length > 0;
 }
@@ -237,23 +269,8 @@ export function extractCandidateMove(
 }
 
 function pvUciToSan(fen: string, pvUci: string[] = []): string {
-  if (!pvUci.length) return '-';
-  try {
-    const c = new Chess(fen);
-    const out: string[] = [];
-    for (const u of pvUci.slice(0, 5)) {
-      const m = c.move({
-        from: u.slice(0, 2),
-        to: u.slice(2, 4),
-        promotion: u[4] as PieceSymbol | undefined,
-      });
-      if (!m) break;
-      out.push(m.san);
-    }
-    return out.length > 0 ? out.join(' ') : '-';
-  } catch {
-    return pvUci.slice(0, 5).join(' ');
-  }
+  const san = uciSequenceToSan(fen, pvUci, 5);
+  return san.length > 0 ? san.join(' ') : '-';
 }
 
 export function buildGroundedPrompts(
@@ -305,17 +322,40 @@ async function callProviderRaw(
   systemPrompt: string,
   userPrompt: string,
   timeoutMs = 15000,
+  externalSignal?: AbortSignal,
 ): Promise<string> {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
+  const onExternalAbort = () => controller.abort();
+  if (externalSignal) {
+    if (externalSignal.aborted) {
+      controller.abort();
+    } else {
+      externalSignal.addEventListener('abort', onExternalAbort, { once: true });
+    }
+  }
 
   try {
-    const cleanBase = cfg.baseUrl.replace(/\/+$/, '');
-    if (cfg.provider === 'gemini') {
-      const url = `${cleanBase}/models/${encodeURIComponent(cfg.model)}:generateContent?key=${encodeURIComponent(apiKey.trim())}`;
+    const cleanBase = cfg.baseUrl.trim().replace(/\/+$/, '');
+    if (!/^https?:\/\//i.test(cleanBase)) {
+      throw new Error('Base URL harus diawali http:// atau https://');
+    }
+    const cleanModel = cfg.model.trim();
+    const cleanKey = apiKey.trim();
+    const useGeminiProtocol =
+      cfg.provider === 'gemini' || (cfg.provider === 'custom' && cfg.apiFormat === 'gemini');
+    const useAnthropicProtocol =
+      cfg.provider === 'anthropic' || (cfg.provider === 'custom' && cfg.apiFormat === 'anthropic');
+
+    if (useGeminiProtocol) {
+      const url = cleanBase.includes(':generateContent')
+        ? cleanBase
+        : `${cleanBase}/models/${encodeURIComponent(cleanModel)}:generateContent`;
+      const headers: Record<string, string> = { 'Content-Type': 'application/json' };
+      if (cleanKey) headers['x-goog-api-key'] = cleanKey;
       const res = await fetch(url, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers,
         signal: controller.signal,
         body: JSON.stringify({
           systemInstruction: { parts: [{ text: systemPrompt }] },
@@ -335,18 +375,61 @@ async function callProviderRaw(
       return text;
     }
 
-    // OpenAI-compatible (OpenAI, OpenRouter, Groq, Ollama)
-    const url = `${cleanBase}/chat/completions`;
+    if (useAnthropicProtocol) {
+      const url = cleanBase.endsWith('/messages') ? cleanBase : `${cleanBase}/messages`;
+      const headers: Record<string, string> = {
+        'Content-Type': 'application/json',
+        'anthropic-version': '2023-06-01',
+        'anthropic-dangerous-direct-browser-access': 'true',
+      };
+      if (cleanKey) headers['x-api-key'] = cleanKey;
+      const res = await fetch(url, {
+        method: 'POST',
+        headers,
+        signal: controller.signal,
+        body: JSON.stringify({
+          model: cleanModel,
+          max_tokens: 360,
+          temperature: 0.3,
+          system: systemPrompt,
+          messages: [{ role: 'user', content: userPrompt }],
+        }),
+      });
+      if (!res.ok) {
+        const errText = await res.text().catch(() => '');
+        throw new Error(`HTTP ${res.status}: ${errText.slice(0, 140) || res.statusText}`);
+      }
+      const data = (await res.json()) as {
+        content?: { type?: string; text?: string }[];
+      };
+      const text = data.content
+        ?.filter((b) => b.type === 'text' && typeof b.text === 'string')
+        .map((b) => b.text!.trim())
+        .filter(Boolean)
+        .join('\n')
+        .trim();
+      if (!text) throw new Error('Respons Anthropic kosong.');
+      return text;
+    }
+
+    // OpenAI-compatible (OpenAI, OpenRouter, Groq, Ollama, Custom OpenAI-compatible)
+    const url = cleanBase.endsWith('/chat/completions')
+      ? cleanBase
+      : `${cleanBase}/chat/completions`;
     const headers: Record<string, string> = {
       'Content-Type': 'application/json',
-      Authorization: `Bearer ${apiKey.trim() || 'ollama'}`,
     };
+    if (cleanKey) {
+      headers.Authorization = `Bearer ${cleanKey}`;
+    } else if (cfg.provider === 'ollama') {
+      headers.Authorization = 'Bearer ollama';
+    }
     const res = await fetch(url, {
       method: 'POST',
       headers,
       signal: controller.signal,
       body: JSON.stringify({
-        model: cfg.model,
+        model: cleanModel,
         temperature: 0.3,
         max_tokens: 360,
         messages: [
@@ -367,6 +450,7 @@ async function callProviderRaw(
     return text;
   } finally {
     clearTimeout(timer);
+    externalSignal?.removeEventListener('abort', onExternalAbort);
   }
 }
 
@@ -384,7 +468,12 @@ export interface AskAiCoachResult {
 export async function askByokAiCoach(
   ctx: AiCoachContext,
   question: string,
-  override?: { config?: AiCoachConfig; apiKey?: string; skipStockfishCheck?: boolean },
+  override?: {
+    config?: AiCoachConfig;
+    apiKey?: string;
+    skipStockfishCheck?: boolean;
+    signal?: AbortSignal;
+  },
 ): Promise<AskAiCoachResult> {
   const cfg = override?.config ?? loadAiConfig();
   const apiKey = override?.apiKey ?? loadAiApiKey();
@@ -392,7 +481,7 @@ export async function askByokAiCoach(
   if (!isAiCoachReady(cfg, apiKey)) {
     return {
       ok: false,
-      error: 'AI Coach (BYOK) belum diaktifkan atau API key belum diisi. Atur di menu Pengaturan.',
+      error: 'AI Coach (BYOK) belum lengkap (pastikan aktif, Base URL, Model, dan API key jika wajib sudah diisi di Pengaturan).',
     };
   }
 
@@ -414,6 +503,7 @@ export async function askByokAiCoach(
           const afterRes = await stockfishService.analyzePosition(fenAfterCand, {
             depth: 11,
             movetimeMs: 220,
+            signal: override?.signal,
           });
           const evalBefore = ctx.evalBefore ?? { type: 'cp', value: 0 };
           const { classification } = classifyMove({
@@ -451,7 +541,14 @@ export async function askByokAiCoach(
 
   const { systemPrompt, userPrompt } = buildGroundedPrompts(ctx, question, candidateCheck);
   try {
-    const answer = await callProviderRaw(cfg, apiKey, systemPrompt, userPrompt);
+    const answer = await callProviderRaw(
+      cfg,
+      apiKey,
+      systemPrompt,
+      userPrompt,
+      15000,
+      override?.signal,
+    );
     return { ok: true, answer, checkedMoveSan: candidateCheck?.san };
   } catch (err) {
     const msg = err instanceof Error ? err.message : String(err);
@@ -459,7 +556,7 @@ export async function askByokAiCoach(
     return {
       ok: false,
       error: isNetwork
-        ? `Gagal terhubung ke ${LLM_PROVIDER_PRESETS[cfg.provider].label} (cek internet, CORS browser, atau pastikan Ollama lokal berjalan). Coach deterministik tetap aktif di atas.`
+        ? `Gagal terhubung ke ${getAiProviderLabel(cfg)} (cek internet, CORS browser, atau pastikan server lokal berjalan). Coach deterministik tetap aktif di atas.`
         : `Gagal memanggil AI Coach: ${msg}`,
     };
   }
@@ -469,6 +566,9 @@ export async function testAiConnection(
   cfg: AiCoachConfig,
   apiKey: string,
 ): Promise<{ ok: boolean; message: string }> {
+  if (!cfg.baseUrl.trim() || !cfg.model.trim()) {
+    return { ok: false, message: 'Isi Base URL dan nama Model terlebih dahulu sebelum tes koneksi.' };
+  }
   const preset = LLM_PROVIDER_PRESETS[cfg.provider];
   if (preset.requiresKey && !apiKey.trim()) {
     return { ok: false, message: 'Masukkan API key terlebih dahulu sebelum tes koneksi.' };

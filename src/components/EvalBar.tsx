@@ -15,14 +15,14 @@ export function EvalBar({ score, orientation = 'w', horizontal = false }: EvalBa
 
   if (horizontal) {
     return (
-      <div className="relative h-5 w-full overflow-hidden rounded bg-[#2c2926] ring-1 ring-white/10">
+      <div className="relative h-5 w-full overflow-hidden rounded-lg bg-[#262522] ring-1 ring-[#45413c]">
         <div
           style={{ width: `${whitePct}%` }}
-          className="h-full bg-[#e8e4dc] transition-all duration-300"
+          className="h-full bg-[#f0ede6] transition-all duration-300"
         />
         <span
-          className={`absolute top-1/2 -translate-y-1/2 text-[10px] font-bold ${
-            whiteAdvantage ? 'left-2 text-[#1d1b18]' : 'right-2 text-[#f0ece4]'
+          className={`font-mono-num absolute top-1/2 -translate-y-1/2 text-[10px] font-extrabold ${
+            whiteAdvantage ? 'left-2 text-[#1d1b18]' : 'right-2 text-white'
           }`}
         >
           {label}
@@ -34,24 +34,24 @@ export function EvalBar({ score, orientation = 'w', horizontal = false }: EvalBa
   // Vertical eval bar aligned with board orientation
   const bottomWhite = orientation === 'w';
   return (
-    <div className="relative flex h-full w-7 shrink-0 flex-col overflow-hidden rounded-md bg-[#2c2926] ring-1 ring-white/10">
+    <div className="relative flex h-full w-7 shrink-0 flex-col overflow-hidden rounded-lg bg-[#262522] ring-1 ring-[#45413c]">
       <div
         style={{ height: `${bottomWhite ? 100 - whitePct : whitePct}%` }}
-        className={`w-full transition-all duration-300 ${bottomWhite ? 'bg-[#2c2926]' : 'bg-[#ece8e0]'}`}
+        className={`w-full transition-all duration-300 ${bottomWhite ? 'bg-[#262522]' : 'bg-[#f0ede6]'}`}
       />
       <div
         style={{ height: `${bottomWhite ? whitePct : 100 - whitePct}%` }}
-        className={`w-full transition-all duration-300 ${bottomWhite ? 'bg-[#ece8e0]' : 'bg-[#2c2926]'}`}
+        className={`w-full transition-all duration-300 ${bottomWhite ? 'bg-[#f0ede6]' : 'bg-[#262522]'}`}
       />
       <span
-        className={`pointer-events-none absolute left-1/2 -translate-x-1/2 text-[9px] font-extrabold tracking-tight ${
+        className={`font-mono-num pointer-events-none absolute left-1/2 -translate-x-1/2 text-[9px] font-extrabold tracking-tight ${
           whiteAdvantage
             ? bottomWhite
               ? 'bottom-1.5 text-[#1d1b18]'
               : 'top-1.5 text-[#1d1b18]'
             : bottomWhite
-              ? 'top-1.5 text-[#f0ece4]'
-              : 'bottom-1.5 text-[#f0ece4]'
+              ? 'top-1.5 text-white'
+              : 'bottom-1.5 text-white'
         }`}
       >
         {label}

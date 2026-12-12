@@ -29,7 +29,6 @@ export interface PersonalCoachInsights {
   bestAccuracy: number;
   totalBlunders: number;
   totalMistakes: number;
-  totalMisses: number;
   totalBrilliants: number;
   topWeakMotifs: MotifFrequency[];
   phaseStats: PhaseStats[];
@@ -129,7 +128,6 @@ export function computePersonalInsights(games: SavedGame[]): PersonalCoachInsigh
   let bestAccuracy = 0;
   let totalBlunders = 0;
   let totalMistakes = 0;
-  let totalMisses = 0;
   let totalBrilliants = 0;
 
   const motifCounts = new Map<string, number>();
@@ -148,7 +146,6 @@ export function computePersonalInsights(games: SavedGame[]): PersonalCoachInsigh
     const c = rev.counts[g.userColor];
     totalBlunders += c.blunder;
     totalMistakes += c.mistake;
-    totalMisses += c.miss;
     totalBrilliants += c.brilliant + c.great;
 
     for (const p of rev.plies) {
@@ -197,7 +194,6 @@ export function computePersonalInsights(games: SavedGame[]): PersonalCoachInsigh
     bestAccuracy: Math.round(bestAccuracy * 10) / 10,
     totalBlunders,
     totalMistakes,
-    totalMisses,
     totalBrilliants,
     topWeakMotifs,
     phaseStats,

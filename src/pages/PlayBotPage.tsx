@@ -7,8 +7,6 @@ import {
   RotateCcw,
   SearchCheck,
   Shield,
-  Sparkles,
-  Swords,
   Undo2,
 } from 'lucide-react';
 import type {
@@ -17,6 +15,7 @@ import type {
   CoachFeedback,
   EngineScore,
   GameResult,
+  OpeningBotSetup,
   PieceColor,
   PlayMode,
   SavedGame,
@@ -25,6 +24,7 @@ import type {
 } from '../types/chess';
 import { BOT_PROFILES } from '../data/bots';
 import { matchOpeningBook } from '../data/ecoBook';
+import { BotLobby, TIME_PRESETS, type TimePreset } from '../components/BotLobby';
 import { ChessBoard } from '../components/ChessBoard';
 import { EvalBar } from '../components/EvalBar';
 import { CoachPanel } from '../components/CoachPanel';
@@ -32,6 +32,7 @@ import { AiCoachBox } from '../components/AiCoachBox';
 import { explainMove, isTacticalSacrifice, uciToSan } from '../engine/coachEngine';
 import { classifyMove } from '../engine/moveClassifier';
 import { stockfishService } from '../engine/stockfishWorker';
+import { formatClockSeconds } from '../storage/repository';
 import { playChessSound } from '../utils/sound';
 
 interface PlayBotPageProps {
@@ -40,21 +41,8 @@ interface PlayBotPageProps {
   onGameSaved: (game: SavedGame, challengeDelta?: number) => void;
   onOpenReview: (gameId: string) => void;
   onOpenSettings: () => void;
-}
-
-type TimePreset = 'none' | '10+0' | '15+10';
-
-const TIME_PRESETS: Record<TimePreset, { label: string; seconds: number; inc: number }> = {
-  none: { label: 'Tanpa Batas', seconds: 0, inc: 0 },
-  '10+0': { label: '10 Menit', seconds: 600, inc: 0 },
-  '15+10': { label: '15+10', seconds: 900, inc: 10 },
-};
-
-function formatClock(sec: number): string {
-  const s = Math.max(0, Math.floor(sec));
-  const m = Math.floor(s / 60);
-  const rem = s % 60;
-  return `${m}:${String(rem).padStart(2, '0')}`;
+  initialOpening?: OpeningBotSetup | null;
+  onClearInitialOpening?: () => void;
 }
 
 export function PlayBotPage({
@@ -63,6 +51,8 @@ export function PlayBotPage({
   onGameSaved,
   onOpenReview,
   onOpenSettings,
+  initialOpening,
+  onClearInitialOpening,
 }: PlayBotPageProps) {
   const [selectedBot, setSelectedBot] = useState<BotProfile>(BOT_PROFILES[1]);
   const [mode, setMode] = useState<PlayMode>('coach');
@@ -90,7 +80,13 @@ export function PlayBotPage({
 
   const chessRef = useRef<Chess>(new Chess());
   const abortRef = useRef<AbortController | null>(null);
-  const prevEvalRef = useRef<EngineScore>({ type: 'cp', value: 20 });
+  const gameEndedRef = useRef(false);
+  const cachedBeforeRef = useRef<{
+    fen: string;
+    topScore: EngineScore;
+    bestMove: string;
+    pvUci: string[];
+  } | null>(null);
 
   useEffect(() => {
     return () => {
@@ -105,27 +101,27 @@ export function PlayBotPage({
     const timer = window.setInterval(() => {
       const turn = chessRef.current.turn();
       if (turn === 'w') {
-        setWhiteTime((t) => {
-          if (t <= 1) {
-            finalizeGame(userColor === 'w' ? 'loss' : 'win', 'Waktu habis');
-            return 0;
-          }
-          return t - 1;
-        });
+        setWhiteTime((t) => Math.max(0, t - 1));
       } else {
-        setBlackTime((t) => {
-          if (t <= 1) {
-            finalizeGame(userColor === 'b' ? 'loss' : 'win', 'Waktu habis');
-            return 0;
-          }
-          return t - 1;
-        });
+        setBlackTime((t) => Math.max(0, t - 1));
       }
     }, 1000);
     return () => window.clearInterval(timer);
-  }, [gameActive, finishedGame, timePreset, userColor]);
+  }, [gameActive, finishedGame, timePreset]);
+
+  // Finalize game safely outside state updaters when either clock reaches 0
+  useEffect(() => {
+    if (!gameActive || finishedGame || timePreset === 'none') return;
+    if (whiteTime <= 0) {
+      finalizeGame(userColor === 'w' ? 'loss' : 'win', 'Waktu habis');
+    } else if (blackTime <= 0) {
+      finalizeGame(userColor === 'b' ? 'loss' : 'win', 'Waktu habis');
+    }
+  }, [gameActive, finishedGame, timePreset, whiteTime, blackTime, userColor]);
 
   const finalizeGame = (result: GameResult, termination: string) => {
+    if (gameEndedRef.current) return;
+    gameEndedRef.current = true;
     abortRef.current?.abort();
     setBotThinking(false);
     setCoachThinking(false);
@@ -180,7 +176,11 @@ export function PlayBotPage({
     return true;
   };
 
-  const triggerBotTurn = async (bot: BotProfile, activeUserColor: PieceColor) => {
+  const triggerBotTurn = async (
+    bot: BotProfile,
+    activeUserColor: PieceColor,
+    activeMode: PlayMode = mode,
+  ) => {
     const c = chessRef.current;
     if (c.isGameOver() || c.turn() === activeUserColor) return;
 
@@ -225,15 +225,21 @@ export function PlayBotPage({
       setBotThinking(false);
       if (checkGameEnd()) return;
 
-      // Update baseline eval for Live Coach after bot moves
-      if (mode === 'coach') {
-        const evalRes = await stockfishService.analyzePosition(c.fen(), {
+      // Cache full baseline eval for Live Coach after bot moves so handleUserMove skips redundant fenBefore search
+      if (activeMode === 'coach') {
+        const postBotFen = c.fen();
+        const evalRes = await stockfishService.analyzePosition(postBotFen, {
           depth: 10,
           movetimeMs: 140,
           signal: ctrl.signal,
         });
         if (!ctrl.signal.aborted) {
-          prevEvalRef.current = evalRes.topScore;
+          cachedBeforeRef.current = {
+            fen: postBotFen,
+            topScore: evalRes.topScore,
+            bestMove: evalRes.bestMove,
+            pvUci: evalRes.lines[0]?.uciMoves ?? [],
+          };
           setLiveScore(evalRes.topScore);
         }
       }
@@ -264,8 +270,9 @@ export function PlayBotPage({
     setHintSquares([]);
     setCanRetryBlunder(false);
     setFinishedGame(null);
+    gameEndedRef.current = false;
     setLiveScore({ type: 'cp', value: 20 });
-    prevEvalRef.current = { type: 'cp', value: 20 };
+    cachedBeforeRef.current = null;
 
     const preset = TIME_PRESETS[timePreset];
     setWhiteTime(preset.seconds);
@@ -291,13 +298,75 @@ export function PlayBotPage({
     }
   };
 
+  // Launch directly into Live Coach practice from an Opening handoff
+  useEffect(() => {
+    if (!initialOpening) return;
+    abortRef.current?.abort();
+    stockfishService.cancelAll();
+
+    const fresh = new Chess();
+    const uciList: string[] = [];
+    const sanList: string[] = [];
+    let lm: { from: string; to: string } | null = null;
+    for (const u of initialOpening.movesUci) {
+      if (u.length < 4) break;
+      try {
+        const m = fresh.move({
+          from: u.slice(0, 2),
+          to: u.slice(2, 4),
+          promotion: u[4] as PieceSymbol | undefined,
+        });
+        if (!m) break;
+        uciList.push(u);
+        sanList.push(m.san);
+        lm = { from: m.from, to: m.to };
+      } catch {
+        break;
+      }
+    }
+
+    chessRef.current = fresh;
+    movesUciRef.current = uciList;
+    movesSanRef.current = sanList;
+
+    setMode('coach');
+    setUserColor(initialOpening.side);
+    setOrientation(initialOpening.side);
+    setFen(fresh.fen());
+    setMovesUci(uciList);
+    setMovesSan(sanList);
+    setLastMove(lm);
+    setArrows([]);
+    setHintSquares([]);
+    setCanRetryBlunder(false);
+    setFinishedGame(null);
+    gameEndedRef.current = false;
+    cachedBeforeRef.current = null;
+
+    const preset = TIME_PRESETS[timePreset];
+    setWhiteTime(preset.seconds);
+    setBlackTime(preset.seconds);
+
+    setCoachFeedback({
+      headline: `Latihan ${initialOpening.name} (${initialOpening.eco}) vs ${selectedBot.name}`,
+      explanation: `Posisi pembukaan sudah disiapkan (${sanList.length} langkah). Rencana middlegame: ${initialOpening.middlegamePlan}`,
+      arrows: [],
+      motifTags: [initialOpening.eco, 'Opening Practice', 'Live Coach'],
+    });
+    setGameActive(true);
+    onClearInitialOpening?.();
+
+    if (fresh.turn() !== initialOpening.side) {
+      void triggerBotTurn(selectedBot, initialOpening.side, 'coach');
+    }
+  }, [initialOpening, onClearInitialOpening]);
+
   const handleUserMove = async (from: string, to: string, promotion?: 'q' | 'r' | 'b' | 'n') => {
     if (!gameActive || finishedGame || botThinking) return false;
     const c = chessRef.current;
     if (c.turn() !== userColor) return false;
 
     const fenBefore = c.fen();
-    const evalBefore = prevEvalRef.current;
 
     let moved;
     try {
@@ -347,20 +416,55 @@ export function PlayBotPage({
       setCoachThinking(true);
 
       try {
-        const [beforeBest, afterEval] = await Promise.all([
-          stockfishService.analyzePosition(fenBefore, { depth: 10, movetimeMs: 140, signal: ctrl.signal }),
-          stockfishService.analyzePosition(c.fen(), { depth: 10, movetimeMs: 150, signal: ctrl.signal }),
-        ]);
+        const cached =
+          cachedBeforeRef.current?.fen === fenBefore ? cachedBeforeRef.current : null;
+        cachedBeforeRef.current = null;
 
-        if (ctrl.signal.aborted) return true;
+        let beforeScore: EngineScore;
+        let beforeBestMove: string;
+        let beforePv: string[] | undefined;
+        let afterEval;
+
+        if (cached) {
+          beforeScore = cached.topScore;
+          beforeBestMove = cached.bestMove;
+          beforePv = cached.pvUci;
+          afterEval = await stockfishService.analyzePosition(c.fen(), {
+            depth: 10,
+            movetimeMs: 150,
+            signal: ctrl.signal,
+          });
+        } else {
+          const [beforeBest, afterRes] = await Promise.all([
+            stockfishService.analyzePosition(fenBefore, {
+              depth: 10,
+              movetimeMs: 140,
+              signal: ctrl.signal,
+            }),
+            stockfishService.analyzePosition(c.fen(), {
+              depth: 10,
+              movetimeMs: 150,
+              signal: ctrl.signal,
+            }),
+          ]);
+          beforeScore = beforeBest.topScore;
+          beforeBestMove = beforeBest.bestMove;
+          beforePv = beforeBest.lines[0]?.uciMoves;
+          afterEval = afterRes;
+        }
+
+        if (ctrl.signal.aborted) {
+          setCoachThinking(false);
+          return true;
+        }
 
         const openingHit = movesUciRef.current.length <= 10 ? matchOpeningBook(movesUciRef.current) : null;
         const { classification } = classifyMove({
           color: userColor,
-          evalBefore: beforeBest.topScore ?? evalBefore,
+          evalBefore: beforeScore,
           evalAfter: afterEval.topScore,
           isBook: Boolean(openingHit),
-          isEngineBest: beforeBest.bestMove === uci,
+          isEngineBest: beforeBestMove === uci,
           isSacrifice: !openingHit && isTacticalSacrifice(fenBefore, uci),
         });
 
@@ -372,15 +476,15 @@ export function PlayBotPage({
           playedSan: moved.san,
           color: userColor,
           classification,
-          evalBefore: beforeBest.topScore,
+          evalBefore: beforeScore,
           evalAfter: afterEval.topScore,
-          bestMoveUci: beforeBest.bestMove,
-          pvUci: beforeBest.lines[0]?.uciMoves,
+          bestMoveUci: beforeBestMove,
+          pvUci: beforePv,
+          refutationPvUci: afterEval.lines[0]?.uciMoves,
           openingName: openingHit?.name,
         });
 
         setLiveScore(afterEval.topScore);
-        prevEvalRef.current = afterEval.topScore;
         setCoachFeedback(feedback);
         setArrows(feedback.arrows);
         setCoachThinking(false);
@@ -389,13 +493,11 @@ export function PlayBotPage({
         if (isSevereMistake) {
           setCanRetryBlunder(true);
           playChessSound('wrong', settings.soundEnabled);
-          // Give user a chance to click "Coba Lagi" before bot replies? No — let's pause bot reply when blunder/mistake OR allow takeback of 1 move!
-          // Pausing bot briefly until user chooses "Coba Lagi" or "Lanjutkan" feels just like Chess.com Coach!
           return true;
         }
       } catch (e) {
-        if ((e as Error).name === 'AbortError') return true;
         setCoachThinking(false);
+        if ((e as Error).name === 'AbortError') return true;
       }
     }
 
@@ -406,6 +508,8 @@ export function PlayBotPage({
   const handleRetryLastMove = () => {
     if (!canRetryBlunder && (mode !== 'coach' || movesUciRef.current.length === 0)) return;
     abortRef.current?.abort();
+    setCoachThinking(false);
+    cachedBeforeRef.current = null;
     const c = chessRef.current;
 
     // Undo back to user's turn
@@ -448,7 +552,10 @@ export function PlayBotPage({
         movetimeMs: 220,
         signal: ctrl.signal,
       });
-      if (ctrl.signal.aborted || !res.bestMove) return;
+      if (ctrl.signal.aborted || !res.bestMove) {
+        setCoachThinking(false);
+        return;
+      }
 
       const bestSan = uciToSan(currentFen, res.bestMove) ?? res.bestMove;
       const fromSq = res.bestMove.slice(0, 2);
@@ -492,193 +599,58 @@ export function PlayBotPage({
 
   if (!gameActive) {
     return (
-      <div className="mx-auto max-w-5xl space-y-6 p-4 pb-20 md:p-6">
-        <div>
-          <h1 className="text-2xl font-extrabold text-[#f0ece4]">Main vs Bot</h1>
-          <p className="mt-1 text-sm text-[#a6a29a]">
-            Pilih level Bot dari Pemula hingga Grandmaster, lalu tentukan apakah ingin dibimbing langsung oleh Coach atau bermain murni di Mode Challenge.
-          </p>
-        </div>
-
-        <div className="grid gap-6 lg:grid-cols-3">
-          {/* Bot Selector */}
-          <div className="space-y-2.5 lg:col-span-2">
-            <h2 className="text-xs font-bold uppercase tracking-wider text-[#a6a29a]">
-              Pilih Karakter Bot (7 Level)
-            </h2>
-            <div className="grid gap-2.5 sm:grid-cols-2">
-              {BOT_PROFILES.map((bot) => {
-                const selected = selectedBot.id === bot.id;
-                const rec = progress.botRecords[bot.id];
-                return (
-                  <button
-                    key={bot.id}
-                    type="button"
-                    onClick={() => setSelectedBot(bot)}
-                    className={`flex items-start gap-3 rounded-xl border p-3.5 text-left transition ${
-                      selected
-                        ? 'border-[#81b64c] bg-[#81b64c]/15 ring-1 ring-[#81b64c]'
-                        : 'border-white/10 bg-[#262421] hover:border-white/25'
-                    }`}
-                  >
-                    <div
-                      className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-gradient-to-br text-sm font-black text-white shadow ${bot.accentClass}`}
-                    >
-                      {bot.avatarText}
-                    </div>
-                    <div className="min-w-0 flex-1">
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="font-bold text-[#f0ece4]">{bot.name}</span>
-                        <span className="rounded bg-[#161512] px-2 py-0.5 text-xs font-extrabold text-[#95c95e]">
-                          {bot.elo}
-                        </span>
-                      </div>
-                      <div className="text-[11px] font-medium text-[#c5c0b6]">{bot.title} • {bot.styleTag}</div>
-                      <p className="mt-1 line-clamp-2 text-[11px] text-[#9c978d]">{bot.bio}</p>
-                      {rec && (
-                        <div className="mt-1.5 text-[10px] font-semibold text-[#a6a29a]">
-                          Rekor: <span className="text-[#95c95e]">{rec.wins}M</span> / {rec.draws}S / <span className="text-red-400">{rec.losses}K</span>
-                        </div>
-                      )}
-                    </div>
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-
-          {/* Match Configuration */}
-          <div className="space-y-4 rounded-xl border border-white/10 bg-[#262421] p-5">
-            <h2 className="text-sm font-bold text-[#f0ece4]">Pengaturan Partai</h2>
-
-            <div>
-              <label className="text-xs font-semibold text-[#a6a29a]">Mode Bermain</label>
-              <div className="mt-2 grid grid-cols-2 gap-2">
-                <button
-                  type="button"
-                  onClick={() => setMode('coach')}
-                  className={`rounded-lg border p-2.5 text-left text-xs transition ${
-                    mode === 'coach'
-                      ? 'border-[#81b64c] bg-[#81b64c]/20 text-[#f0ece4]'
-                      : 'border-white/10 bg-[#1d1b18] text-[#a6a29a]'
-                  }`}
-                >
-                  <div className="flex items-center gap-1.5 font-bold">
-                    <Sparkles className="h-3.5 w-3.5 text-[#95c95e]" />
-                    Mode Coach
-                  </div>
-                  <p className="mt-1 text-[10px] leading-snug opacity-80">
-                    Komentar ide live, Hint, peringatan blunder & Coba Lagi.
-                  </p>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setMode('challenge')}
-                  className={`rounded-lg border p-2.5 text-left text-xs transition ${
-                    mode === 'challenge'
-                      ? 'border-amber-400 bg-amber-500/20 text-[#f0ece4]'
-                      : 'border-white/10 bg-[#1d1b18] text-[#a6a29a]'
-                  }`}
-                >
-                  <div className="flex items-center gap-1.5 font-bold">
-                    <Shield className="h-3.5 w-3.5 text-amber-400" />
-                    Challenge
-                  </div>
-                  <p className="mt-1 text-[10px] leading-snug opacity-80">
-                    Murni tanpa bantuan, hitung rating, review setelah selesai.
-                  </p>
-                </button>
-              </div>
-            </div>
-
-            <div>
-              <label className="text-xs font-semibold text-[#a6a29a]">Main Sebagai</label>
-              <div className="mt-2 grid grid-cols-3 gap-2">
-                {(
-                  [
-                    ['w', 'Putih'],
-                    ['random', 'Acak'],
-                    ['b', 'Hitam'],
-                  ] as const
-                ).map(([val, lbl]) => (
-                  <button
-                    key={val}
-                    type="button"
-                    onClick={() => setColorChoice(val)}
-                    className={`rounded-lg border py-2 text-xs font-bold transition ${
-                      colorChoice === val
-                        ? 'border-[#81b64c] bg-[#81b64c]/20 text-[#f0ece4]'
-                        : 'border-white/10 bg-[#1d1b18] text-[#a6a29a]'
-                    }`}
-                  >
-                    {lbl}
-                  </button>
-                ))}
-              </div>
-            </div>
-
-            <div>
-              <label className="text-xs font-semibold text-[#a6a29a]">Kontrol Waktu</label>
-              <div className="mt-2 grid grid-cols-3 gap-2">
-                {(['none', '10+0', '15+10'] as TimePreset[]).map((tp) => (
-                  <button
-                    key={tp}
-                    type="button"
-                    onClick={() => setTimePreset(tp)}
-                    className={`rounded-lg border py-2 text-xs font-bold transition ${
-                      timePreset === tp
-                        ? 'border-[#81b64c] bg-[#81b64c]/20 text-[#f0ece4]'
-                        : 'border-white/10 bg-[#1d1b18] text-[#a6a29a]'
-                    }`}
-                  >
-                    {TIME_PRESETS[tp].label}
-                  </button>
-                ))}
-              </div>
-            </div>
-
-            <button
-              type="button"
-              onClick={startNewGame}
-              className="mt-2 flex w-full items-center justify-center gap-2 rounded-xl bg-[#81b64c] py-3 text-sm font-extrabold text-[#161512] shadow-lg transition hover:bg-[#95c95e]"
-            >
-              <Swords className="h-4 w-4" />
-              Mulai Main vs {selectedBot.name}
-            </button>
-          </div>
-        </div>
-      </div>
+      <BotLobby
+        selectedBot={selectedBot}
+        mode={mode}
+        colorChoice={colorChoice}
+        timePreset={timePreset}
+        progress={progress}
+        onSelectBot={setSelectedBot}
+        onSelectMode={setMode}
+        onSelectColor={setColorChoice}
+        onSelectTimePreset={setTimePreset}
+        onStartGame={startNewGame}
+      />
     );
   }
 
   return (
-    <div className="mx-auto max-w-6xl p-4 pb-20 md:p-6">
+    <div className="mx-auto max-w-[1220px] p-4 pb-24 md:p-7">
       <div className="grid gap-5 lg:grid-cols-[minmax(0,560px)_1fr]">
         {/* Left: Board + Eval Bar + Player Bars */}
         <div className="space-y-2.5">
           {/* Top Player (Bot or User if flipped) */}
-          <div className="flex items-center justify-between rounded-lg bg-[#262421] px-3.5 py-2 ring-1 ring-white/10">
+          <div className="flex items-center justify-between rounded-xl border border-[#3f3c37] bg-[#262522] px-3.5 py-2.5">
             <div className="flex items-center gap-2.5">
               <div
-                className={`flex h-8 w-8 items-center justify-center rounded-lg bg-gradient-to-br text-xs font-black text-white ${
-                  orientation === userColor ? selectedBot.accentClass : 'from-[#81b64c] to-emerald-800'
+                className={`flex h-9 w-9 items-center justify-center rounded-xl bg-gradient-to-br text-xs font-black text-white shadow ${
+                  orientation === userColor ? selectedBot.accentClass : 'from-[#81b64c] to-[#4e7a28]'
                 }`}
               >
                 {orientation === userColor ? selectedBot.avatarText : 'KM'}
               </div>
               <div>
-                <div className="text-sm font-bold text-[#f0ece4]">
-                  {orientation === userColor ? `${selectedBot.name} (${selectedBot.elo})` : 'Kamu'}
+                <div className="text-sm font-extrabold text-white">
+                  {orientation === userColor ? (
+                    <>
+                      {selectedBot.name}{' '}
+                      <span className="font-mono-num text-xs font-semibold text-[#c4c0b9]">
+                        ({selectedBot.elo})
+                      </span>
+                    </>
+                  ) : (
+                    'Kamu'
+                  )}
                 </div>
                 {botThinking && orientation === userColor && (
-                  <div className="text-[11px] text-[#95c95e]">Sedang berpikir...</div>
+                  <div className="text-xs font-semibold text-[#95c95e]">Sedang berpikir...</div>
                 )}
               </div>
             </div>
             {timePreset !== 'none' && (
-              <div className="flex items-center gap-1 rounded bg-[#161512] px-2.5 py-1 font-mono text-sm font-bold text-[#f0ece4]">
-                <Clock className="h-3.5 w-3.5 text-[#a6a29a]" />
-                {formatClock(orientation === 'w' ? blackTime : whiteTime)}
+              <div className="font-mono-num flex items-center gap-1.5 rounded-lg bg-[#1f1e1b] px-3 py-1.5 text-sm font-extrabold text-white ring-1 ring-[#3f3c37]">
+                <Clock className="h-3.5 w-3.5 text-[#c4c0b9]" />
+                {formatClockSeconds(orientation === 'w' ? blackTime : whiteTime)}
               </div>
             )}
           </div>
@@ -701,6 +673,10 @@ export function PlayBotPage({
                 arrows={arrows}
                 hintSquares={hintSquares}
                 showCoordinates={settings.showCoordinates}
+                allowArrows={settings.allowArrows}
+                premoveEnabled={
+                  settings.allowPremove && gameActive && !finishedGame && !canRetryBlunder
+                }
                 onMove={handleUserMove}
               />
             </div>
@@ -713,23 +689,25 @@ export function PlayBotPage({
           )}
 
           {/* Bottom Player */}
-          <div className="flex items-center justify-between rounded-lg bg-[#262421] px-3.5 py-2 ring-1 ring-white/10">
+          <div className="flex items-center justify-between rounded-xl border border-[#3f3c37] bg-[#262522] px-3.5 py-2.5">
             <div className="flex items-center gap-2.5">
               <div
-                className={`flex h-8 w-8 items-center justify-center rounded-lg bg-gradient-to-br text-xs font-black text-white ${
-                  orientation === userColor ? 'from-[#81b64c] to-emerald-800' : selectedBot.accentClass
+                className={`flex h-9 w-9 items-center justify-center rounded-xl bg-gradient-to-br text-xs font-black text-white shadow ${
+                  orientation === userColor ? 'from-[#81b64c] to-[#4e7a28]' : selectedBot.accentClass
                 }`}
               >
                 {orientation === userColor ? 'KM' : selectedBot.avatarText}
               </div>
-              <div className="text-sm font-bold text-[#f0ece4]">
-                {orientation === userColor ? `Kamu (${mode === 'coach' ? 'Mode Coach' : 'Challenge'})` : `${selectedBot.name} (${selectedBot.elo})`}
+              <div className="text-sm font-extrabold text-white">
+                {orientation === userColor
+                  ? `Kamu (${mode === 'coach' ? 'Mode Coach' : 'Challenge'})`
+                  : `${selectedBot.name} (${selectedBot.elo})`}
               </div>
             </div>
             {timePreset !== 'none' && (
-              <div className="flex items-center gap-1 rounded bg-[#161512] px-2.5 py-1 font-mono text-sm font-bold text-[#f0ece4]">
-                <Clock className="h-3.5 w-3.5 text-[#a6a29a]" />
-                {formatClock(orientation === 'w' ? whiteTime : blackTime)}
+              <div className="font-mono-num flex items-center gap-1.5 rounded-lg bg-[#1f1e1b] px-3 py-1.5 text-sm font-extrabold text-white ring-1 ring-[#3f3c37]">
+                <Clock className="h-3.5 w-3.5 text-[#c4c0b9]" />
+                {formatClockSeconds(orientation === 'w' ? whiteTime : blackTime)}
               </div>
             )}
           </div>
@@ -739,25 +717,22 @@ export function PlayBotPage({
         <div className="flex flex-col gap-4">
           {/* Finished Game Banner */}
           {finishedGame && (
-            <div className="rounded-xl border border-[#81b64c]/50 bg-gradient-to-br from-[#283321] to-[#262421] p-5 shadow-xl">
-              <div className="text-xs font-bold uppercase tracking-wider text-[#95c95e]">
-                Partai Selesai • {finishedGame.termination}
-              </div>
-              <h2 className="mt-1 text-xl font-extrabold text-[#f0ece4]">
+            <div className="arena-panel rounded-2xl border-[#81b64c]/60 p-5">
+              <h2 className="text-xl font-extrabold text-white">
                 {finishedGame.result === 'win'
                   ? `Kamu Menang vs ${finishedGame.botName}!`
                   : finishedGame.result === 'loss'
                     ? `${finishedGame.botName} Menang Kali Ini`
                     : `Partai Berakhir Seri`}
               </h2>
-              <p className="mt-1 text-xs text-[#c7c2b8]">
-                Partai otomatis tersimpan di riwayat lokal. Bedah akurasi, Blunder, dan ide terbaik setiap langkah di Game Review!
+              <p className="mt-1 text-xs leading-relaxed text-[#d2cec7]">
+                {finishedGame.termination} • Partai otomatis tersimpan di riwayat lokal. Bedah akurasi, Blunder, dan ide terbaik setiap langkah di Game Review!
               </p>
-              <div className="mt-4 flex flex-wrap gap-2">
+              <div className="mt-4 flex flex-wrap gap-2.5">
                 <button
                   type="button"
                   onClick={() => onOpenReview(finishedGame.id)}
-                  className="inline-flex items-center gap-2 rounded-lg bg-[#81b64c] px-4 py-2.5 text-sm font-extrabold text-[#161512] transition hover:bg-[#95c95e]"
+                  className="btn-arena-primary inline-flex items-center gap-2 rounded-xl px-4 py-2.5 text-sm font-extrabold"
                 >
                   <SearchCheck className="h-4 w-4" />
                   Mulai Game Review
@@ -765,14 +740,14 @@ export function PlayBotPage({
                 <button
                   type="button"
                   onClick={startNewGame}
-                  className="rounded-lg border border-white/15 bg-[#312e2b] px-4 py-2.5 text-sm font-semibold text-[#f0ece4] hover:bg-[#3d3a36]"
+                  className="btn-arena-secondary rounded-xl px-4 py-2.5 text-sm font-bold"
                 >
                   Main Ulang
                 </button>
                 <button
                   type="button"
                   onClick={() => setGameActive(false)}
-                  className="rounded-lg px-3 py-2.5 text-xs font-semibold text-[#a6a29a] hover:bg-white/5"
+                  className="rounded-xl px-3.5 py-2.5 text-xs font-bold text-[#c4c0b9] hover:bg-[#383531] hover:text-white"
                 >
                   Ganti Bot
                 </button>
@@ -788,7 +763,7 @@ export function PlayBotPage({
                   <button
                     type="button"
                     onClick={handleRetryLastMove}
-                    className="inline-flex items-center gap-1.5 rounded-lg bg-[#81b64c] px-3.5 py-2 text-xs font-extrabold text-[#161512] hover:bg-[#95c95e]"
+                    className="btn-arena-primary inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-extrabold"
                   >
                     <Undo2 className="h-3.5 w-3.5" />
                     Coba Lagi (Undo)
@@ -799,7 +774,7 @@ export function PlayBotPage({
                       setCanRetryBlunder(false);
                       void triggerBotTurn(selectedBot, userColor);
                     }}
-                    className="rounded-lg border border-white/15 bg-[#312e2b] px-3 py-2 text-xs font-semibold text-[#d6d1c7] hover:bg-[#3d3a36]"
+                    className="btn-arena-secondary rounded-xl px-3.5 py-2 text-xs font-bold"
                   >
                     Tetap Lanjutkan
                   </button>
@@ -811,7 +786,7 @@ export function PlayBotPage({
                       type="button"
                       disabled={botThinking || chessRef.current.turn() !== userColor}
                       onClick={handleRequestHint}
-                      className="inline-flex items-center gap-1.5 rounded-lg bg-amber-500/20 px-3 py-1.5 text-xs font-bold text-amber-300 ring-1 ring-amber-400/40 transition hover:bg-amber-500/30 disabled:opacity-40"
+                      className="btn-arena-amber inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-extrabold disabled:opacity-40"
                     >
                       <Lightbulb className="h-3.5 w-3.5" />
                       Minta Hint
@@ -820,7 +795,7 @@ export function PlayBotPage({
                       type="button"
                       disabled={botThinking || movesUci.length === 0}
                       onClick={handleRetryLastMove}
-                      className="inline-flex items-center gap-1.5 rounded-lg bg-[#34312d] px-3 py-1.5 text-xs font-semibold text-[#d6d1c7] hover:bg-[#413d38] disabled:opacity-40"
+                      className="btn-arena-secondary inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-bold disabled:opacity-40"
                     >
                       <Undo2 className="h-3.5 w-3.5" />
                       Undo Langkah
@@ -830,12 +805,12 @@ export function PlayBotPage({
               )}
             </CoachPanel>
           ) : (
-            <div className="rounded-xl border border-amber-500/30 bg-[#262421] p-4">
-              <div className="flex items-center gap-2 text-xs font-bold uppercase text-amber-400">
+            <div className="arena-panel rounded-2xl border-amber-500/40 p-4">
+              <div className="flex items-center gap-2 text-xs font-extrabold text-amber-400">
                 <Shield className="h-4 w-4" />
                 Mode Challenge Aktif
               </div>
-              <p className="mt-1 text-xs text-[#b8b3a8]">
+              <p className="mt-1 text-xs leading-relaxed text-[#d2cec7]">
                 Evaluasi, Hint, dan Undo dinonaktifkan selama pertandingan. Selesaikan partai untuk melihat analisis lengkap & akurasimu di Game Review!
               </p>
             </div>
@@ -854,30 +829,33 @@ export function PlayBotPage({
           )}
 
           {/* Move List */}
-          <div className="flex-1 rounded-xl border border-white/10 bg-[#262421] p-4">
-            <div className="mb-2 flex items-center justify-between">
-              <span className="text-xs font-bold uppercase tracking-wider text-[#a6a29a]">
-                Notasi Langkah ({movesSan.length} ply)
+          <div className="arena-panel flex-1 rounded-2xl p-4">
+            <div className="mb-2.5 flex items-center justify-between">
+              <span className="text-xs font-extrabold text-[#d2cec7]">
+                Notasi Langkah (<span className="font-mono-num">{movesSan.length}</span> ply)
               </span>
               <button
                 type="button"
                 onClick={() => setOrientation((o) => (o === 'w' ? 'b' : 'w'))}
-                className="inline-flex items-center gap-1 rounded px-2 py-1 text-xs text-[#c7c2b8] hover:bg-white/5"
+                className="btn-arena-secondary inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-xs font-bold"
               >
                 <RotateCcw className="h-3.5 w-3.5" />
                 Putar Papan
               </button>
             </div>
-            <div className="max-h-56 overflow-y-auto rounded-lg bg-[#1c1a17] p-2 text-xs">
+            <div className="max-h-56 overflow-y-auto rounded-xl bg-[#1f1e1b] p-2.5 text-xs">
               {movePairs.length === 0 ? (
-                <div className="py-6 text-center text-[#78746c]">Belum ada langkah dimainkan.</div>
+                <div className="py-6 text-center text-[#aba79f]">Belum ada langkah dimainkan.</div>
               ) : (
                 <div className="space-y-1">
                   {movePairs.map((pair) => (
-                    <div key={pair.num} className="grid grid-cols-[32px_1fr_1fr] items-center rounded px-2 py-1 odd:bg-white/[0.02]">
-                      <span className="font-mono text-[#7c7870]">{pair.num}.</span>
-                      <span className="font-mono font-semibold text-[#f0ece4]">{pair.white ?? ''}</span>
-                      <span className="font-mono font-semibold text-[#d6d1c7]">{pair.black ?? ''}</span>
+                    <div
+                      key={pair.num}
+                      className="font-mono-num grid grid-cols-[34px_1fr_1fr] items-center rounded-md px-2 py-1 odd:bg-white/[0.03]"
+                    >
+                      <span className="text-[#9e9a92]">{pair.num}.</span>
+                      <span className="font-bold text-white">{pair.white ?? ''}</span>
+                      <span className="font-bold text-[#d2cec7]">{pair.black ?? ''}</span>
                     </div>
                   ))}
                 </div>
@@ -885,11 +863,11 @@ export function PlayBotPage({
             </div>
 
             {!finishedGame && (
-              <div className="mt-3 flex flex-wrap justify-between gap-2 border-t border-white/10 pt-3">
+              <div className="mt-3.5 flex flex-wrap justify-between gap-2 border-t border-[#3a3733] pt-3">
                 <button
                   type="button"
                   onClick={() => setGameActive(false)}
-                  className="rounded-lg px-3 py-1.5 text-xs font-semibold text-[#a6a29a] hover:bg-white/5"
+                  className="rounded-xl px-3 py-1.5 text-xs font-bold text-[#c4c0b9] hover:bg-[#383531] hover:text-white"
                 >
                   Kembali ke Pilihan Bot
                 </button>
@@ -898,7 +876,7 @@ export function PlayBotPage({
                     <button
                       type="button"
                       onClick={() => finalizeGame('loss', 'Menyerah')}
-                      className="inline-flex items-center gap-1.5 rounded-lg bg-red-500/15 px-3 py-1.5 text-xs font-bold text-red-400 ring-1 ring-red-500/30 hover:bg-red-500/25"
+                      className="inline-flex items-center gap-1.5 rounded-xl border border-rose-500/40 bg-rose-500/15 px-3.5 py-1.5 text-xs font-extrabold text-rose-300 transition hover:bg-rose-500/25"
                     >
                       <Flag className="h-3.5 w-3.5" />
                       Menyerah & Review

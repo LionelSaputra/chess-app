@@ -6,6 +6,7 @@ import {
   findHangingPieces,
   hasBackRankWeakness,
   isTacticalSacrifice,
+  summarizePvSequence,
 } from '../coachEngine';
 
 describe('DeterministicCoachEngine', () => {
@@ -82,5 +83,49 @@ describe('DeterministicCoachEngine', () => {
     // Back-rank weakness detection
     const backRankChess = new Chess('6k1/5ppp/8/8/8/8/5PPP/3R2K1 w - - 0 1');
     expect(hasBackRankWeakness(backRankChess, 'b')).toBe('g8');
+  });
+
+  it('explains concrete multi-ply Stockfish refutation with red arrow on blunder', () => {
+    // White moves Rook off back rank allowing Black Re1#
+    const brFen = '4r1k1/5ppp/8/8/8/8/5PPP/3R2K1 w - - 0 30';
+    const after = new Chess(brFen);
+    after.move('Rd7'); // allows Re1#
+    const fb = explainMove({
+      ply: 59,
+      fenBefore: brFen,
+      fenAfter: after.fen(),
+      playedUci: 'd1d7',
+      playedSan: 'Rd7',
+      color: 'w',
+      classification: 'blunder',
+      evalBefore: { type: 'cp', value: 0 },
+      evalAfter: { type: 'mate', value: -1 },
+      bestMoveUci: 'g2g3',
+      pvUci: ['g2g3'],
+      refutationPvUci: ['e8e1'],
+    });
+
+    expect(fb.explanation).toContain('Re1#');
+    expect(fb.explanation).toMatch(/Skakmat/i);
+    expect(fb.arrows.some((a) => a.color === 'red' && a.from === 'e8' && a.to === 'e1')).toBe(true);
+    expect(fb.arrows.some((a) => a.color === 'green' && a.from === 'g2' && a.to === 'g3')).toBe(true);
+
+    const pvSummary = summarizePvSequence(after.fen(), ['e8e1'], 'b', 60);
+    expect(pvSummary?.leadsToMate).toBe(true);
+    expect(pvSummary?.firstMoveSan).toBe('Re1#');
+  });
+
+  it('detects 7th Rank invasion, Connected Rooks, and Piece Safety rescue motifs', () => {
+    // Rook invades 7th rank
+    const seventhFen = '5k2/1pp2ppp/8/8/8/8/5PPP/3R2K1 w - - 0 25';
+    expect(analyzeMoveMotifs(seventhFen, 'd1d7', 49).tags).toContain('7th Rank');
+
+    // Connecting rooks by developing last minor piece / queen off 1st rank
+    const connectFen = '4r1k1/5ppp/8/8/8/8/5PPP/R2Q1RK1 w - - 0 18';
+    expect(analyzeMoveMotifs(connectFen, 'd1d4', 35).tags).toContain('Connected Rooks');
+
+    // Rescuing a hanging Knight on e5 attacked by Black pawn on d6
+    const rescueFen = 'r1bqkbnr/ppp2ppp/3p4/4N3/4P3/8/PPPP1PPP/RNBQKB1R w KQkq - 0 4';
+    expect(analyzeMoveMotifs(rescueFen, 'e5f3', 7).tags).toContain('Piece Safety');
   });
 });

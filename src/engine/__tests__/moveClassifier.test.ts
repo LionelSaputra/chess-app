@@ -83,4 +83,34 @@ describe('moveClassifier', () => {
     expect(accuracyFromWinLoss(50)).toBeLessThan(20);
     expect(accuracyFromWinLoss(200)).toBe(0);
   });
+
+  it('scores and formats delivered checkmate as 100% best instead of draw/blunder', () => {
+    const whiteMate = { type: 'mate' as const, value: 1, delivered: true };
+    const blackMate = { type: 'mate' as const, value: -1, delivered: true };
+
+    expect(scoreToWinPercent(whiteMate)).toBe(100);
+    expect(scoreToWinPercent(blackMate)).toBe(0);
+    expect(formatScore(whiteMate)).toBe('#');
+    expect(formatScore(blackMate)).toBe('#');
+
+    const resW = classifyMove({
+      color: 'w',
+      evalBefore: { type: 'mate', value: 1 },
+      evalAfter: whiteMate,
+      isBook: false,
+      isEngineBest: true,
+    });
+    expect(resW.classification).toBe('best');
+    expect(resW.accuracy).toBe(100);
+
+    const resB = classifyMove({
+      color: 'b',
+      evalBefore: { type: 'mate', value: -1 },
+      evalAfter: blackMate,
+      isBook: false,
+      isEngineBest: true,
+    });
+    expect(resB.classification).toBe('best');
+    expect(resB.accuracy).toBe(100);
+  });
 });

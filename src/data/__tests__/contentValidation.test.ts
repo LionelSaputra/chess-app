@@ -1,7 +1,7 @@
 import { Chess, type PieceSymbol } from 'chess.js';
 import { describe, expect, it, vi } from 'vitest';
 import { LESSONS } from '../lessons';
-import { LOCAL_PUZZLES } from '../puzzles';
+import { LOCAL_PUZZLES, PUZZLE_THEME_LABELS } from '../puzzles';
 import { OPENINGS } from '../openings';
 import { ENDGAMES } from '../endgames';
 import { ECO_BOOK } from '../ecoBook';
@@ -21,14 +21,34 @@ describe('Mechanical Chess Content Validation', () => {
             promotion: uci[4] as PieceSymbol | undefined,
           });
           expect(m, `Lesson ${lesson.id} step ${step.id} move ${uci}`).toBeTruthy();
+          if (step.followUpUci && uci === step.acceptedMoves[0]) {
+            for (const fu of step.followUpUci) {
+              const fm = c.move({
+                from: fu.slice(0, 2),
+                to: fu.slice(2, 4),
+                promotion: fu[4] as PieceSymbol | undefined,
+              });
+              expect(fm, `Lesson ${lesson.id} step ${step.id} followUp ${fu}`).toBeTruthy();
+            }
+          }
         }
       }
     }
   });
 
-  it('verifies all 80 local puzzles have legal move sequences and mate puzzles truly end in checkmate', () => {
-    expect(LOCAL_PUZZLES.length).toBe(80);
+  it('verifies all Lichess CC0 local puzzles have unique IDs/FENs, balanced themes, legal moves, and valid checkmates', () => {
+    expect(LOCAL_PUZZLES.length).toBeGreaterThanOrEqual(280);
+    const ids = new Set<string>();
+    const fens = new Set<string>();
+    const themeCounts: Record<string, number> = {};
     for (const pz of LOCAL_PUZZLES) {
+      expect(ids.has(pz.id), `Duplicate puzzle ID ${pz.id}`).toBe(false);
+      expect(fens.has(pz.fen), `Duplicate puzzle FEN ${pz.id}`).toBe(false);
+      ids.add(pz.id);
+      fens.add(pz.fen);
+      for (const t of pz.themes) {
+        themeCounts[t] = (themeCounts[t] ?? 0) + 1;
+      }
       const c = new Chess(pz.fen);
       expect(pz.movesUci.length, `Puzzle ${pz.id} has moves`).toBeGreaterThan(0);
       for (const uci of pz.movesUci) {
@@ -42,6 +62,9 @@ describe('Mechanical Chess Content Validation', () => {
       if (pz.themes.includes('mate1') || pz.themes.includes('mate2')) {
         expect(c.isCheckmate(), `Mate puzzle ${pz.id} must end in checkmate`).toBe(true);
       }
+    }
+    for (const theme of Object.keys(PUZZLE_THEME_LABELS)) {
+      expect(themeCounts[theme] ?? 0, `Theme ${theme} must have >= 25 puzzles`).toBeGreaterThanOrEqual(25);
     }
   });
 

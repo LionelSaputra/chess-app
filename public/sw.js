@@ -1,4 +1,4 @@
-const CACHE_NAME = 'caturcoach-v1';
+const CACHE_NAME = 'caturcoach-v2';
 
 const PRECACHE_URLS = [
   '/',
@@ -11,10 +11,21 @@ const PRECACHE_URLS = [
 
 self.addEventListener('install', (event) => {
   event.waitUntil(
-    caches
-      .open(CACHE_NAME)
-      .then((cache) => cache.addAll(PRECACHE_URLS))
-      .then(() => self.skipWaiting()),
+    (async () => {
+      const cache = await caches.open(CACHE_NAME);
+      await cache.addAll(PRECACHE_URLS);
+      const htmlRes = await cache.match('/index.html');
+      if (htmlRes) {
+        const html = await htmlRes.text();
+        const assetUrls = Array.from(
+          new Set(Array.from(html.matchAll(/["'](\/assets\/[^"']+)["']/g), (m) => m[1])),
+        );
+        if (assetUrls.length > 0) {
+          await cache.addAll(assetUrls);
+        }
+      }
+      await self.skipWaiting();
+    })(),
   );
 });
 
@@ -55,13 +66,15 @@ self.addEventListener('fetch', (event) => {
   event.respondWith(
     caches.match(req).then((cached) => {
       if (cached) return cached;
-      return fetch(req).then((res) => {
-        if (res.ok && (url.pathname.startsWith('/assets/') || url.pathname.startsWith('/stockfish/'))) {
-          const clone = res.clone();
-          caches.open(CACHE_NAME).then((cache) => cache.put(req, clone));
-        }
-        return res;
-      });
+      return fetch(req)
+        .then((res) => {
+          if (res.ok && (url.pathname.startsWith('/assets/') || url.pathname.startsWith('/stockfish/'))) {
+            const clone = res.clone();
+            caches.open(CACHE_NAME).then((cache) => cache.put(req, clone));
+          }
+          return res;
+        })
+        .catch(() => new Response('Offline', { status: 503, statusText: 'Offline' }));
     }),
   );
 });

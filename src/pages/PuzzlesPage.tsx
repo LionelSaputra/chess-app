@@ -1,69 +1,169 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Chess, type PieceSymbol } from 'chess.js';
 import {
-  CheckCircle2,
+  Check,
   Cloud,
   CloudOff,
+  Cpu,
+  Eye,
   Flame,
   Lightbulb,
   Puzzle,
   RotateCcw,
+  SkipForward,
   Sparkles,
   Trophy,
+  X,
+  Zap,
 } from 'lucide-react';
-import type { BoardArrow, PieceColor, PuzzleItem, PuzzleTheme, UserProgress, UserSettings } from '../types/chess';
+import type {
+  BoardArrow,
+  PieceColor,
+  PuzzleItem,
+  PuzzleTheme,
+  SavedGame,
+  UserProgress,
+  UserSettings,
+} from '../types/chess';
 import { LOCAL_PUZZLES, PUZZLE_THEME_LABELS } from '../data/puzzles';
+import {
+  explainPuzzleSolution,
+  explainWrongPuzzleMove,
+  getPuzzleProgressiveHint,
+  type WrongMoveRefutation,
+} from '../engine/puzzleCoach';
+import { extractPersonalPuzzles } from '../engine/personalPuzzles';
 import { fetchDailyPuzzle } from '../services/lichessPuzzle';
+import { computePuzzleRatingDelta } from '../storage/repository';
 import { ChessBoard } from '../components/ChessBoard';
 import { CoachPanel } from '../components/CoachPanel';
+import { PuzzleModeBanners } from '../components/PuzzleModeBanners';
+import { PuzzleListCard } from '../components/PuzzleListCard';
 import { playChessSound } from '../utils/sound';
 
 interface PuzzlesPageProps {
   progress: UserProgress;
   settings: UserSettings;
+  games: SavedGame[];
   initialTheme?: PuzzleTheme | 'all' | null;
   onClearInitialTheme?: () => void;
-  onPuzzleResult: (puzzleId: string, puzzleRating: number, solvedCleanly: boolean) => void;
+  onPuzzleResult: (
+    puzzleId: string,
+    puzzleRating: number,
+    outcome: 'win' | 'loss' | 'retry',
+  ) => void;
   onStreakRecord: (streakCount: number) => void;
+  onRushRecord: (rushScore: number) => void;
+  onOpenInAnalysis?: (fen: string) => void;
 }
 
-const ALL_THEMES = Object.keys(PUZZLE_THEME_LABELS) as PuzzleTheme[];
+type PuzzleMode = 'adaptive' | 'rush' | 'streak';
+type ThemeFilter = PuzzleTheme | 'all' | 'personal';
 
-function buildStreakLadder(): PuzzleItem[] {
-  // Ascending difficulty ladder with light jitter inside rating bands so every streak run feels fresh
+const ALL_THEMES = Object.keys(PUZZLE_THEME_LABELS) as PuzzleTheme[];
+const RUSH_DURATION_SEC = 180;
+const RUSH_MAX_STRIKES = 3;
+
+function buildDifficultyLadder(): PuzzleItem[] {
+  // Ascending difficulty ladder with light jitter inside rating bands so every run feels fresh
   return [...LOCAL_PUZZLES].sort(
     (a, b) => a.rating - b.rating + (Math.random() - 0.5) * 140,
   );
 }
 
+export function pickNextAdaptivePuzzle(
+  pool: PuzzleItem[],
+  activeId: string,
+  solvedIds: readonly string[],
+  seenIds: ReadonlySet<string>,
+): { next: PuzzleItem | null; resetSeen: boolean } {
+  if (pool.length === 0) return { next: null, resetSeen: false };
+  if (pool.length === 1) return { next: pool[0], resetSeen: false };
+
+  const solvedSet = new Set(solvedIds);
+  const unsolved = pool.filter((p) => !solvedSet.has(p.id) && p.id !== activeId);
+  if (unsolved.length > 0) {
+    const unseenUnsolved = unsolved.find((p) => !seenIds.has(p.id));
+    return { next: unseenUnsolved ?? unsolved[0], resetSeen: !unseenUnsolved };
+  }
+
+  const unseenSolved = pool.find((p) => p.id !== activeId && !seenIds.has(p.id));
+  if (unseenSolved) {
+    return { next: unseenSolved, resetSeen: false };
+  }
+
+  const fresh = pool.find((p) => p.id !== activeId) ?? pool[0];
+  return { next: fresh, resetSeen: true };
+}
+
 export function PuzzlesPage({
   progress,
   settings,
+  games,
   initialTheme = null,
   onClearInitialTheme,
   onPuzzleResult,
   onStreakRecord,
+  onRushRecord,
+  onOpenInAnalysis,
 }: PuzzlesPageProps) {
-  const [puzzleMode, setPuzzleMode] = useState<'adaptive' | 'streak'>('adaptive');
-  const [selectedTheme, setSelectedTheme] = useState<PuzzleTheme | 'all'>(initialTheme ?? 'all');
-  const [dailyInfo, setDailyInfo] = useState<{ puzzle: PuzzleItem; online: boolean; notice?: string } | null>(null);
+  const [puzzleMode, setPuzzleMode] = useState<PuzzleMode>('adaptive');
+  const [selectedTheme, setSelectedTheme] = useState<ThemeFilter>(initialTheme ?? 'all');
+  const [dailyInfo, setDailyInfo] = useState<{
+    puzzle: PuzzleItem;
+    online: boolean;
+    notice?: string;
+  } | null>(null);
   const [loadingDaily, setLoadingDaily] = useState(false);
 
-  // Puzzle Streak state
-  const [streakQueue, setStreakQueue] = useState<PuzzleItem[]>(() => buildStreakLadder());
+  // Puzzle Streak state (1-life untimed)
+  const [streakQueue, setStreakQueue] = useState<PuzzleItem[]>(() => buildDifficultyLadder());
   const [streakCount, setStreakCount] = useState(0);
   const [streakEnded, setStreakEnded] = useState(false);
 
+  // Puzzle Rush state (3 minutes, 3 strikes)
+  const [rushQueue, setRushQueue] = useState<PuzzleItem[]>(() => buildDifficultyLadder());
+  const [rushIndex, setRushIndex] = useState(0);
+  const [rushScore, setRushScore] = useState(0);
+  const [rushStrikes, setRushStrikes] = useState(0);
+  const [rushTimeLeft, setRushTimeLeft] = useState(RUSH_DURATION_SEC);
+  const [rushEnded, setRushEnded] = useState(false);
+
+  // Active puzzle state
   const [activePuzzle, setActivePuzzle] = useState<PuzzleItem>(() => LOCAL_PUZZLES[0]);
   const [fen, setFen] = useState(() => LOCAL_PUZZLES[0].fen);
   const [plyIndex, setPlyIndex] = useState(0);
-  const [lastMove, setLastMove] = useState<{ from: string; to: string } | null>(null);
+  const [lastMove, setLastMove] = useState<{ from: string; to: string } | null>(
+    () => LOCAL_PUZZLES[0]?.setupMove ?? null,
+  );
   const [status, setStatus] = useState<'playing' | 'wrong' | 'solved'>('playing');
   const [hadMistake, setHadMistake] = useState(false);
-  const [showHint, setShowHint] = useState(false);
+  const [usedHint, setUsedHint] = useState(false);
+  const [revealedSolution, setRevealedSolution] = useState(false);
+  const [hintLevel, setHintLevel] = useState<0 | 1 | 2 | 3>(0);
+  const [wrongRefutation, setWrongRefutation] = useState<WrongMoveRefutation | null>(null);
+  const [refutingWrong, setRefutingWrong] = useState(false);
   const [ratingDelta, setRatingDelta] = useState<number | null>(null);
+  const [sessionLog, setSessionLog] = useState<('win' | 'loss')[]>([]);
 
   const chessRef = useRef<Chess>(new Chess(LOCAL_PUZZLES[0].fen));
+  const replyTimerRef = useRef<number | null>(null);
+  const refuteAbortRef = useRef<AbortController | null>(null);
+  const seenIdsRef = useRef<Set<string>>(new Set([LOCAL_PUZZLES[0].id]));
+  const rushSavedRef = useRef(false);
+
+  const personalPuzzles = useMemo(() => extractPersonalPuzzles(games), [games]);
+
+  const clearReplyTimer = () => {
+    if (replyTimerRef.current !== null) {
+      window.clearTimeout(replyTimerRef.current);
+      replyTimerRef.current = null;
+    }
+    refuteAbortRef.current?.abort();
+    refuteAbortRef.current = null;
+  };
+
+  useEffect(() => clearReplyTimer, []);
 
   useEffect(() => {
     if (initialTheme) {
@@ -73,33 +173,67 @@ export function PuzzlesPage({
     }
   }, [initialTheme, onClearInitialTheme]);
 
+  // Puzzle Rush 1-second countdown
+  useEffect(() => {
+    if (puzzleMode !== 'rush' || rushEnded) return;
+    const timer = window.setInterval(() => {
+      setRushTimeLeft((t) => Math.max(0, t - 1));
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [puzzleMode, rushEnded]);
+
+  // End Puzzle Rush cleanly outside state updaters when timer hits 0
+  useEffect(() => {
+    if (puzzleMode !== 'rush' || rushEnded || rushTimeLeft > 0) return;
+    clearReplyTimer();
+    setRushEnded(true);
+    playChessSound('end', settings.soundEnabled);
+    if (!rushSavedRef.current) {
+      rushSavedRef.current = true;
+      onRushRecord(rushScore);
+    }
+  }, [puzzleMode, rushEnded, rushTimeLeft, rushScore, settings.soundEnabled, onRushRecord]);
+
   const filteredPool = useMemo(() => {
     const base =
-      selectedTheme === 'all'
-        ? LOCAL_PUZZLES
-        : LOCAL_PUZZLES.filter((p) => p.themes.includes(selectedTheme));
+      selectedTheme === 'personal'
+        ? personalPuzzles
+        : selectedTheme === 'all'
+          ? LOCAL_PUZZLES
+          : LOCAL_PUZZLES.filter((p) => p.themes.includes(selectedTheme));
+
     return [...base].sort((a, b) => {
       const aSolved = progress.solvedPuzzleIds.includes(a.id) ? 1 : 0;
       const bSolved = progress.solvedPuzzleIds.includes(b.id) ? 1 : 0;
       if (aSolved !== bSolved) return aSolved - bSolved;
-      return Math.abs(a.rating - progress.puzzleRating) - Math.abs(b.rating - progress.puzzleRating);
+      return (
+        Math.abs(a.rating - progress.puzzleRating) -
+        Math.abs(b.rating - progress.puzzleRating)
+      );
     });
-  }, [selectedTheme, progress.puzzleRating, progress.solvedPuzzleIds]);
+  }, [selectedTheme, personalPuzzles, progress.puzzleRating, progress.solvedPuzzleIds]);
 
   const loadPuzzle = (pz: PuzzleItem) => {
+    clearReplyTimer();
+    seenIdsRef.current.add(pz.id);
     chessRef.current = new Chess(pz.fen);
     setActivePuzzle(pz);
     setFen(pz.fen);
     setPlyIndex(0);
-    setLastMove(null);
+    setLastMove(pz.setupMove ?? null);
     setStatus('playing');
     setHadMistake(false);
-    setShowHint(false);
+    setUsedHint(false);
+    setRevealedSolution(false);
+    setHintLevel(0);
+    setWrongRefutation(null);
+    setRefutingWrong(false);
     setRatingDelta(null);
   };
 
   useEffect(() => {
-    if (puzzleMode === 'adaptive' && filteredPool.length > 0 && activePuzzle.source === 'local') {
+    if (puzzleMode === 'adaptive' && filteredPool.length > 0) {
+      seenIdsRef.current.clear();
       loadPuzzle(filteredPool[0]);
     }
   }, [selectedTheme, puzzleMode]);
@@ -118,7 +252,8 @@ export function PuzzlesPage({
   }, []);
 
   const startNewStreak = () => {
-    const ladder = buildStreakLadder();
+    clearReplyTimer();
+    const ladder = buildDifficultyLadder();
     setStreakQueue(ladder);
     setStreakCount(0);
     setStreakEnded(false);
@@ -126,10 +261,61 @@ export function PuzzlesPage({
     loadPuzzle(ladder[0]);
   };
 
-  const userColor: PieceColor = useMemo(() => new Chess(activePuzzle.fen).turn(), [activePuzzle.fen]);
+  const startNewRush = () => {
+    clearReplyTimer();
+    const ladder = buildDifficultyLadder();
+    rushSavedRef.current = false;
+    setRushQueue(ladder);
+    setRushIndex(0);
+    setRushScore(0);
+    setRushStrikes(0);
+    setRushTimeLeft(RUSH_DURATION_SEC);
+    setRushEnded(false);
+    setPuzzleMode('rush');
+    loadPuzzle(ladder[0]);
+  };
+
+  const pushSessionOutcome = (outcome: 'win' | 'loss') => {
+    setSessionLog((prev) => [...prev.slice(-11), outcome]);
+  };
+
+  const applyAdaptivePenaltyOnce = () => {
+    if (hadMistake) return;
+    const lossDelta = computePuzzleRatingDelta(
+      progress.puzzleRating,
+      activePuzzle.rating,
+      'loss',
+    );
+    setHadMistake(true);
+    setRatingDelta(lossDelta);
+    pushSessionOutcome('loss');
+    onPuzzleResult(activePuzzle.id, activePuzzle.rating, 'loss');
+  };
+
+  const handleRevealSolution = () => {
+    if (puzzleMode !== 'adaptive' || status === 'solved' || revealedSolution) return;
+    applyAdaptivePenaltyOnce();
+    setRevealedSolution(true);
+    setHintLevel(3);
+    setWrongRefutation(null);
+    setStatus('wrong');
+    playChessSound('wrong', settings.soundEnabled);
+  };
+
+  const userColor: PieceColor = useMemo(
+    () => new Chess(activePuzzle.fen).turn(),
+    [activePuzzle.fen],
+  );
 
   const handlePuzzleMove = (from: string, to: string, promotion?: 'q' | 'r' | 'b' | 'n') => {
-    if (status === 'solved' || (puzzleMode === 'streak' && streakEnded)) return false;
+    if (
+      status === 'solved' ||
+      revealedSolution ||
+      (puzzleMode === 'streak' && streakEnded) ||
+      (puzzleMode === 'rush' && (rushEnded || status === 'wrong'))
+    ) {
+      return false;
+    }
     const expected = activePuzzle.movesUci[plyIndex];
     if (!expected) return false;
 
@@ -152,13 +338,50 @@ export function PuzzlesPage({
 
     if (!matches) {
       setStatus('wrong');
-      setHadMistake(true);
       playChessSound('wrong', settings.soundEnabled);
+
       if (puzzleMode === 'streak') {
+        setHadMistake(true);
         setStreakEnded(true);
-        setShowHint(true);
+        setHintLevel(3);
         onStreakRecord(streakCount);
+        return false;
       }
+
+      if (puzzleMode === 'rush') {
+        const nextStrikes = rushStrikes + 1;
+        setRushStrikes(nextStrikes);
+        if (nextStrikes >= RUSH_MAX_STRIKES) {
+          setRushEnded(true);
+          setHintLevel(3);
+          if (!rushSavedRef.current) {
+            rushSavedRef.current = true;
+            onRushRecord(rushScore);
+          }
+        } else {
+          const nextIdx = rushIndex + 1;
+          setRushIndex(nextIdx);
+          clearReplyTimer();
+          replyTimerRef.current = window.setTimeout(() => {
+            replyTimerRef.current = null;
+            loadPuzzle(rushQueue[nextIdx % rushQueue.length]);
+          }, 420);
+        }
+        return false;
+      }
+
+      // Adaptive mode: deduct ELO once and run live refutation to explain WHY the wrong move fails
+      applyAdaptivePenaltyOnce();
+      refuteAbortRef.current?.abort();
+      const ctrl = new AbortController();
+      refuteAbortRef.current = ctrl;
+      setRefutingWrong(true);
+      const fenSnap = c.fen();
+      void explainWrongPuzzleMove(fenSnap, uci, ctrl.signal).then((ref) => {
+        if (ctrl.signal.aborted) return;
+        setWrongRefutation(ref);
+        setRefutingWrong(false);
+      });
       return false;
     }
 
@@ -167,9 +390,14 @@ export function PuzzlesPage({
 
     setFen(c.fen());
     setLastMove({ from, to });
-    setShowHint(false);
+    setHintLevel(0);
+    setWrongRefutation(null);
+    setRefutingWrong(false);
     setStatus('playing');
-    playChessSound(c.inCheck() ? 'check' : moved.captured ? 'capture' : 'move', settings.soundEnabled);
+    playChessSound(
+      c.inCheck() ? 'check' : moved.captured ? 'capture' : 'move',
+      settings.soundEnabled,
+    );
 
     const nextIdx = plyIndex + 1;
     if (nextIdx >= activePuzzle.movesUci.length) {
@@ -181,20 +409,42 @@ export function PuzzlesPage({
         const nextStreak = streakCount + 1;
         setStreakCount(nextStreak);
         onStreakRecord(nextStreak);
-        onPuzzleResult(activePuzzle.id, activePuzzle.rating, true);
+        // Streak is unrated so it cannot inflate Adaptive puzzleRating without -ELO risk
+        onPuzzleResult(activePuzzle.id, activePuzzle.rating, 'retry');
+      } else if (puzzleMode === 'rush') {
+        const nextScore = rushScore + 1;
+        const nextRushIdx = rushIndex + 1;
+        setRushScore(nextScore);
+        setRushIndex(nextRushIdx);
+        clearReplyTimer();
+        replyTimerRef.current = window.setTimeout(() => {
+          replyTimerRef.current = null;
+          loadPuzzle(rushQueue[nextRushIdx % rushQueue.length]);
+        }, 320);
       } else {
-        const solvedCleanly = !hadMistake;
-        const expectedProb = 1 / (1 + Math.pow(10, (activePuzzle.rating - progress.puzzleRating) / 400));
-        const delta = Math.round(24 * ((solvedCleanly ? 1 : 0.35) - expectedProb));
-        setRatingDelta(delta);
-        onPuzzleResult(activePuzzle.id, activePuzzle.rating, solvedCleanly);
+        const cleanWin = !hadMistake && !usedHint;
+        if (cleanWin) {
+          const winDelta = computePuzzleRatingDelta(
+            progress.puzzleRating,
+            activePuzzle.rating,
+            'win',
+          );
+          setRatingDelta(winDelta);
+          pushSessionOutcome('win');
+          onPuzzleResult(activePuzzle.id, activePuzzle.rating, 'win');
+        } else {
+          if (!hadMistake) setRatingDelta(0);
+          onPuzzleResult(activePuzzle.id, activePuzzle.rating, 'retry');
+        }
       }
       return true;
     }
 
     setPlyIndex(nextIdx);
     const replyUci = activePuzzle.movesUci[nextIdx];
-    window.setTimeout(() => {
+    clearReplyTimer();
+    replyTimerRef.current = window.setTimeout(() => {
+      replyTimerRef.current = null;
       if (chessRef.current.fen() !== c.fen()) return;
       const reply = chessRef.current.move({
         from: replyUci.slice(0, 2),
@@ -218,69 +468,142 @@ export function PuzzlesPage({
       loadPuzzle(nextItem);
       return;
     }
-    const idx = filteredPool.findIndex((p) => p.id === activePuzzle.id);
-    const candidate = filteredPool[(idx + 1) % filteredPool.length] ?? LOCAL_PUZZLES[0];
-    loadPuzzle(candidate);
+    const { next, resetSeen } = pickNextAdaptivePuzzle(
+      filteredPool,
+      activePuzzle.id,
+      progress.solvedPuzzleIds,
+      seenIdsRef.current,
+    );
+    if (resetSeen) {
+      seenIdsRef.current.clear();
+      seenIdsRef.current.add(activePuzzle.id);
+    }
+    loadPuzzle(next ?? LOCAL_PUZZLES[0]);
+  };
+
+  const selectTheme = (theme: ThemeFilter) => {
+    setSelectedTheme(theme);
+    if (theme === selectedTheme && activePuzzle.source === 'lichess' && filteredPool[0]) {
+      loadPuzzle(filteredPool[0]);
+    }
   };
 
   const expectedNow = activePuzzle.movesUci[plyIndex];
-  const hintArrows: BoardArrow[] =
-    showHint && expectedNow
-      ? [{ from: expectedNow.slice(0, 2), to: expectedNow.slice(2, 4), color: 'green' }]
-      : [];
+  const activeHint = useMemo(() => {
+    if (hintLevel === 0 || !expectedNow) return null;
+    return getPuzzleProgressiveHint(fen, expectedNow, activePuzzle.themes, hintLevel);
+  }, [activePuzzle.themes, expectedNow, fen, hintLevel]);
+
+  const solutionExplanation = useMemo(
+    () => explainPuzzleSolution(activePuzzle),
+    [activePuzzle],
+  );
+
+  const boardArrows: BoardArrow[] = useMemo(() => {
+    const out: BoardArrow[] = [];
+    if (wrongRefutation?.arrows.length) out.push(...wrongRefutation.arrows);
+    if (activeHint?.arrows.length) out.push(...activeHint.arrows);
+    return out;
+  }, [activeHint, wrongRefutation]);
+
+  const hintSquares: string[] = activeHint?.hintSquares ?? [];
+
+  const isEmptyPersonal =
+    puzzleMode === 'adaptive' && selectedTheme === 'personal' && personalPuzzles.length === 0;
 
   return (
-    <div className="mx-auto max-w-6xl space-y-5 p-4 pb-20 md:p-6">
+    <div className="mx-auto max-w-[1220px] space-y-5 p-4 pb-24 md:p-7">
       {/* Header + Mode Switcher + Daily Puzzle */}
-      <div className="flex flex-wrap items-center justify-between gap-3">
+      <div className="flex flex-wrap items-center justify-between gap-4">
         <div>
-          <h1 className="text-2xl font-extrabold text-[#f0ece4]">Puzzle Taktik</h1>
-          <p className="mt-1 text-sm text-[#a6a29a]">
-            {LOCAL_PUZZLES.length} puzzle lokal teraudit Stockfish 19 (600–2100 ELO), mode Puzzle Streak, dan Daily Puzzle Lichess.
+          <h1 className="text-2xl font-extrabold tracking-tight text-white md:text-3xl">
+            Puzzle Taktik
+          </h1>
+          <p className="mt-1 max-w-2xl text-sm text-[#c4c0b9]">
+            {LOCAL_PUZZLES.length} puzzle nyata Lichess (CC0) teraudit Stockfish 19 + Puzzle Rush 3 Menit, Puzzle Streak, Blunder Pribadi, dan Daily Lichess.
           </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2">
-          <div className="flex rounded-xl bg-[#262421] p-1 ring-1 ring-white/10">
+        <div className="flex flex-wrap items-center gap-2.5">
+          <div className="flex rounded-xl border border-[#3f3c37] bg-[#262522] p-1">
             <button
               type="button"
               onClick={() => {
-                setPuzzleMode('adaptive');
-                if (filteredPool[0]) loadPuzzle(filteredPool[0]);
+                clearReplyTimer();
+                if (puzzleMode === 'adaptive') {
+                  if (activePuzzle.source === 'lichess' && filteredPool[0]) {
+                    loadPuzzle(filteredPool[0]);
+                  }
+                } else {
+                  setPuzzleMode('adaptive');
+                }
               }}
-              className={`rounded-lg px-3 py-1.5 text-xs font-bold transition ${
-                puzzleMode === 'adaptive' ? 'bg-[#81b64c] text-[#161512]' : 'text-[#c7c2b8]'
+              className={`rounded-lg px-3.5 py-2 text-xs font-extrabold transition ${
+                puzzleMode === 'adaptive'
+                  ? 'bg-[#81b64c] text-[#16220a]'
+                  : 'text-[#c4c0b9] hover:text-white'
               }`}
             >
-              Latihan Adaptif
+              Adaptif
+            </button>
+            <button
+              type="button"
+              onClick={startNewRush}
+              className={`inline-flex items-center gap-1 rounded-lg px-3.5 py-2 text-xs font-extrabold transition ${
+                puzzleMode === 'rush'
+                  ? 'bg-[#38bdf8] text-[#0c1e2e]'
+                  : 'text-[#c4c0b9] hover:text-white'
+              }`}
+            >
+              <Zap className="h-3.5 w-3.5" />
+              Rush 3m
             </button>
             <button
               type="button"
               onClick={startNewStreak}
-              className={`inline-flex items-center gap-1 rounded-lg px-3 py-1.5 text-xs font-bold transition ${
-                puzzleMode === 'streak' ? 'bg-amber-500 text-[#161512]' : 'text-[#c7c2b8]'
+              className={`inline-flex items-center gap-1 rounded-lg px-3.5 py-2 text-xs font-extrabold transition ${
+                puzzleMode === 'streak'
+                  ? 'bg-amber-400 text-[#1c1406]'
+                  : 'text-[#c4c0b9] hover:text-white'
               }`}
             >
               <Flame className="h-3.5 w-3.5" />
-              Puzzle Streak
+              Streak
             </button>
           </div>
 
-          <div className="rounded-xl bg-[#262421] px-3.5 py-2 text-right ring-1 ring-white/10">
-            <div className="text-[10px] uppercase tracking-wider text-[#a6a29a]">
-              {puzzleMode === 'streak' ? 'Rekor Streak' : 'Rating Puzzle'}
+          <div className="rounded-xl border border-[#3f3c37] bg-[#262522] px-4 py-2 text-right">
+            <div className="text-[11px] font-bold text-[#b5b1a9]">
+              {puzzleMode === 'streak'
+                ? 'Rekor Streak'
+                : puzzleMode === 'rush'
+                  ? 'Rekor Rush'
+                  : 'Rating Puzzle'}
             </div>
             {puzzleMode === 'streak' ? (
-              <div className="flex items-center justify-end gap-1.5 text-lg font-black text-amber-400">
+              <div className="font-mono-num flex items-center justify-end gap-1.5 text-lg font-extrabold text-amber-400">
                 <Trophy className="h-4 w-4" />
                 {progress.bestPuzzleStreak}
               </div>
+            ) : puzzleMode === 'rush' ? (
+              <div className="font-mono-num flex items-center justify-end gap-1.5 text-lg font-extrabold text-[#38bdf8]">
+                <Trophy className="h-4 w-4" />
+                {progress.bestPuzzleRush ?? 0}
+              </div>
             ) : (
-              <div className="text-lg font-black text-purple-300">
+              <div className="font-mono-num text-lg font-extrabold text-white">
                 {progress.puzzleRating}
                 {ratingDelta !== null && (
-                  <span className={`ml-1.5 text-xs ${ratingDelta >= 0 ? 'text-[#95c95e]' : 'text-red-400'}`}>
-                    {ratingDelta >= 0 ? `+${ratingDelta}` : ratingDelta}
+                  <span
+                    className={`ml-1.5 text-xs ${
+                      ratingDelta > 0
+                        ? 'text-[#95c95e]'
+                        : ratingDelta < 0
+                          ? 'text-rose-400'
+                          : 'text-[#c4c0b9]'
+                    }`}
+                  >
+                    {ratingDelta > 0 ? `+${ratingDelta}` : ratingDelta}
                   </span>
                 )}
               </div>
@@ -292,82 +615,71 @@ export function PuzzlesPage({
               type="button"
               disabled={loadingDaily || !dailyInfo}
               onClick={() => dailyInfo && loadPuzzle(dailyInfo.puzzle)}
-              className="inline-flex items-center gap-2 rounded-xl border border-amber-400/40 bg-amber-500/15 px-3.5 py-2.5 text-xs font-bold text-amber-200 transition hover:bg-amber-500/25 disabled:opacity-50"
+              className="btn-arena-secondary inline-flex items-center gap-2 rounded-xl px-3.5 py-2.5 text-xs font-extrabold text-amber-300 disabled:opacity-50"
             >
-              {dailyInfo?.online ? <Cloud className="h-4 w-4 text-sky-400" /> : <CloudOff className="h-4 w-4 text-amber-400" />}
+              {dailyInfo?.online ? (
+                <Cloud className="h-4 w-4 text-[#38bdf8]" />
+              ) : (
+                <CloudOff className="h-4 w-4 text-amber-400" />
+              )}
               {loadingDaily ? 'Memuat...' : dailyInfo?.online ? 'Daily Lichess' : 'Daily (Lokal)'}
             </button>
           )}
         </div>
       </div>
 
-      {/* Puzzle Streak Banner */}
-      {puzzleMode === 'streak' && (
-        <div
-          className={`flex flex-wrap items-center justify-between gap-3 rounded-xl border px-4 py-3 ${
-            streakEnded
-              ? 'border-red-500/40 bg-red-500/10'
-              : 'border-amber-400/40 bg-amber-500/10'
-          }`}
-        >
-          <div className="flex items-center gap-3">
-            <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-amber-500/20 text-amber-300">
-              <Flame className="h-6 w-6" />
-            </div>
-            <div>
-              <div className="text-sm font-extrabold text-[#f0ece4]">
-                {streakEnded
-                  ? `Streak Berakhir di ${streakCount} Puzzle!`
-                  : `Puzzle Streak Aktif: ${streakCount} Berturut-turut`}
-              </div>
-              <div className="text-xs text-[#c7c2b8]">
-                {streakEnded
-                  ? 'Satu kesalahan menghentikan streak. Pelajari solusi hijau di papan lalu coba pecahkan rekormu!'
-                  : 'Tingkat kesulitan terus naik setiap berhasil. Jangan sampai salah langkah (survival 1 nyawa)!'}
-              </div>
-            </div>
-          </div>
-          {streakEnded && (
-            <button
-              type="button"
-              onClick={startNewStreak}
-              className="rounded-lg bg-amber-500 px-4 py-2 text-xs font-extrabold text-[#161512] hover:bg-amber-400"
-            >
-              Mulai Streak Baru
-            </button>
-          )}
-        </div>
-      )}
-
-      {dailyInfo?.notice && activePuzzle.id === dailyInfo.puzzle.id && (
-        <div className="rounded-lg border border-white/10 bg-[#262421] px-3.5 py-2 text-xs text-[#b8b3a8]">
-          {dailyInfo.notice}
-        </div>
-      )}
+      <PuzzleModeBanners
+        puzzleMode={puzzleMode}
+        rushTimeLeft={rushTimeLeft}
+        rushScore={rushScore}
+        rushStrikes={rushStrikes}
+        rushMaxStrikes={RUSH_MAX_STRIKES}
+        rushEnded={rushEnded}
+        onStartNewRush={startNewRush}
+        streakCount={streakCount}
+        streakEnded={streakEnded}
+        onStartNewStreak={startNewStreak}
+        dailyNotice={
+          dailyInfo?.notice && activePuzzle.id === dailyInfo.puzzle.id
+            ? dailyInfo.notice
+            : undefined
+        }
+      />
 
       {/* Theme Filters (Adaptive Mode) */}
       {puzzleMode === 'adaptive' && (
         <div className="flex flex-wrap gap-1.5">
           <button
             type="button"
-            onClick={() => setSelectedTheme('all')}
-            className={`rounded-full px-3 py-1.5 text-xs font-bold transition ${
+            onClick={() => selectTheme('all')}
+            className={`rounded-full px-3.5 py-1.5 text-xs font-extrabold transition ${
               selectedTheme === 'all'
-                ? 'bg-[#81b64c] text-[#161512]'
-                : 'bg-[#262421] text-[#c7c2b8] ring-1 ring-white/10 hover:bg-[#312e2b]'
+                ? 'bg-[#81b64c] text-[#16220a]'
+                : 'border border-[#45413c] bg-[#262522] text-[#d2cec7] hover:bg-[#383531] hover:text-white'
             }`}
           >
             Semua ({LOCAL_PUZZLES.length})
+          </button>
+          <button
+            type="button"
+            onClick={() => selectTheme('personal')}
+            className={`rounded-full px-3.5 py-1.5 text-xs font-extrabold transition ${
+              selectedTheme === 'personal'
+                ? 'bg-rose-400 text-[#1d0c10]'
+                : 'border border-rose-400/40 bg-[#262522] text-rose-300 hover:bg-[#383531]'
+            }`}
+          >
+            Dari Partai Kamu ({personalPuzzles.length})
           </button>
           {ALL_THEMES.map((theme) => (
             <button
               key={theme}
               type="button"
-              onClick={() => setSelectedTheme(theme)}
-              className={`rounded-full px-3 py-1.5 text-xs font-bold transition ${
+              onClick={() => selectTheme(theme)}
+              className={`rounded-full px-3.5 py-1.5 text-xs font-extrabold transition ${
                 selectedTheme === theme
-                  ? 'bg-[#81b64c] text-[#161512]'
-                  : 'bg-[#262421] text-[#c7c2b8] ring-1 ring-white/10 hover:bg-[#312e2b]'
+                  ? 'bg-[#81b64c] text-[#16220a]'
+                  : 'border border-[#45413c] bg-[#262522] text-[#d2cec7] hover:bg-[#383531] hover:text-white'
               }`}
             >
               {PUZZLE_THEME_LABELS[theme]}
@@ -376,167 +688,279 @@ export function PuzzlesPage({
         </div>
       )}
 
-      {/* Main Workspace */}
-      <div className="grid gap-5 lg:grid-cols-[minmax(0,540px)_1fr]">
-        <div className="space-y-2">
-          <div className="flex items-center justify-between rounded-lg bg-[#262421] px-3.5 py-2 text-xs ring-1 ring-white/10">
-            <span className="font-bold text-[#f0ece4]">
-              <Puzzle className="mr-1.5 inline h-4 w-4 text-purple-400" />
-              {activePuzzle.title}
-            </span>
-            <span className="rounded bg-[#161512] px-2 py-0.5 font-mono font-bold text-amber-300">
-              Rating {activePuzzle.rating}
-            </span>
+      {isEmptyPersonal ? (
+        <div className="arena-panel space-y-2 rounded-2xl p-10 text-center">
+          <Puzzle className="mx-auto h-10 w-10 text-rose-400" />
+          <h2 className="text-lg font-extrabold text-white">Belum Ada Puzzle dari Blunder Partaimu</h2>
+          <p className="mx-auto max-w-md text-sm text-[#c4c0b9]">
+            Mainkan partai vs Bot atau <strong className="text-white">Import PGN</strong> dari Chess.com/Lichess di menu <strong className="text-white">Game Review</strong>, lalu analisis partainya. Semua Blunder/Mistake-mu otomatis menjadi puzzle latihan di sini!
+          </p>
+        </div>
+      ) : (
+        /* Main Workspace */
+        <div className="grid gap-5 lg:grid-cols-[minmax(0,540px)_1fr]">
+          <div className="space-y-2.5">
+            <div className="flex items-center justify-between rounded-xl border border-[#3f3c37] bg-[#262522] px-3.5 py-2.5 text-xs">
+              <span className="font-extrabold text-white">
+                <Puzzle className="mr-1.5 inline h-4 w-4 text-amber-400" />
+                {activePuzzle.title}
+              </span>
+              <span className="font-mono-num rounded-lg bg-[#1f1e1b] px-2.5 py-0.5 font-extrabold text-amber-300">
+                Rating {activePuzzle.rating}
+              </span>
+            </div>
+
+            <ChessBoard
+              fen={fen}
+              orientation={userColor}
+              theme={settings.boardTheme}
+              interactive={
+                status !== 'solved' &&
+                !revealedSolution &&
+                !(puzzleMode === 'streak' && streakEnded) &&
+                !(puzzleMode === 'rush' && (rushEnded || status === 'wrong')) &&
+                plyIndex % 2 === 0
+              }
+              allowedColor={userColor}
+              lastMove={lastMove}
+              arrows={boardArrows}
+              hintSquares={hintSquares}
+              badge={
+                status === 'solved' && lastMove
+                  ? { square: lastMove.to, classification: 'brilliant' }
+                  : null
+              }
+              showCoordinates={settings.showCoordinates}
+              allowArrows={settings.allowArrows}
+              premoveEnabled={
+                settings.allowPremove &&
+                status !== 'solved' &&
+                !revealedSolution &&
+                !(puzzleMode === 'streak' && streakEnded) &&
+                !(puzzleMode === 'rush' && (rushEnded || status === 'wrong'))
+              }
+              onMove={handlePuzzleMove}
+            />
           </div>
 
-          <ChessBoard
-            fen={fen}
-            orientation={userColor}
-            theme={settings.boardTheme}
-            interactive={status !== 'solved' && !(puzzleMode === 'streak' && streakEnded) && plyIndex % 2 === 0}
-            allowedColor={userColor}
-            lastMove={lastMove}
-            arrows={hintArrows}
-            hintSquares={showHint && expectedNow ? [expectedNow.slice(0, 2)] : []}
-            badge={
-              status === 'solved' && lastMove
-                ? { square: lastMove.to, classification: 'brilliant' }
-                : null
-            }
-            showCoordinates={settings.showCoordinates}
-            onMove={handlePuzzleMove}
-          />
-        </div>
-
-        <div className="space-y-4">
-          <CoachPanel
-            subtitle={
-              puzzleMode === 'streak'
-                ? `Puzzle Streak #${streakCount + (status === 'solved' ? 0 : 1)}`
-                : activePuzzle.source === 'lichess'
-                  ? 'Lichess Online'
-                  : 'Bank Lokal'
-            }
-            feedback={{
-              headline:
-                status === 'solved'
-                  ? puzzleMode === 'streak'
-                    ? `Tepat! Streak ${streakCount} Berturut-turut!`
-                    : 'Puzzle Terpecahkan!'
-                  : status === 'wrong'
+          <div className="space-y-4">
+            <CoachPanel
+              thinking={refutingWrong}
+              subtitle={
+                puzzleMode === 'streak'
+                  ? `Puzzle Streak #${streakCount + (status === 'solved' ? 0 : 1)}`
+                  : puzzleMode === 'rush'
+                    ? `Puzzle Rush • Skor ${rushScore}`
+                    : activePuzzle.source === 'lichess'
+                      ? 'Lichess Online'
+                      : activePuzzle.source === 'personal'
+                        ? 'Blunder Partaimu'
+                        : 'Bank Lokal'
+              }
+              feedback={{
+                headline:
+                  status === 'solved'
                     ? puzzleMode === 'streak'
-                      ? 'Streak Terhenti — Lihat Solusinya!'
-                      : 'Langkah Kurang Tepat — Coba Lagi!'
-                    : `Giliran ${userColor === 'w' ? 'Putih' : 'Hitam'} — Temukan Taktik Terbaik!`,
-              explanation:
-                status === 'solved' || (puzzleMode === 'streak' && streakEnded)
-                  ? activePuzzle.explanation
-                  : status === 'wrong'
-                    ? 'Cek lagi langkah pemaksa: Skak (Check), Makan Bidak (Capture), atau Ancaman Langsung (Threat).'
-                    : puzzleMode === 'streak'
-                      ? 'Cari urutan langkah taktis paling kuat tanpa hint untuk menjaga streak tetap hidup!'
-                      : `Fokus pada tema ${activePuzzle.themes.map((t) => PUZZLE_THEME_LABELS[t]).join(', ')}. Cari urutan langkah paling mematikan!`,
-              bestIdea:
-                showHint && status !== 'solved' && !(puzzleMode === 'streak' && streakEnded)
-                  ? `Hint Coach: ${activePuzzle.hint}`
-                  : undefined,
-              arrows: [],
-              motifTags: activePuzzle.themes.map((t) => PUZZLE_THEME_LABELS[t]),
-              classification: status === 'solved' ? 'brilliant' : status === 'wrong' ? 'mistake' : undefined,
-            }}
-          >
-            <div className="flex flex-wrap items-center gap-2">
-              {puzzleMode === 'streak' ? (
-                streakEnded ? (
-                  <button
-                    type="button"
-                    onClick={startNewStreak}
-                    className="inline-flex items-center gap-1.5 rounded-lg bg-amber-500 px-4 py-2.5 text-xs font-extrabold text-[#161512] hover:bg-amber-400"
-                  >
-                    <Flame className="h-4 w-4" />
-                    Mulai Streak Baru
-                  </button>
-                ) : status === 'solved' ? (
-                  <button
-                    type="button"
-                    onClick={nextPuzzle}
-                    className="inline-flex items-center gap-1.5 rounded-lg bg-[#81b64c] px-4 py-2.5 text-xs font-extrabold text-[#161512] hover:bg-[#95c95e]"
-                  >
-                    <Sparkles className="h-4 w-4" />
-                    Lanjut Streak #{streakCount + 1} →
-                  </button>
-                ) : (
-                  <span className="text-[11px] text-[#9c978d]">
-                    Hint dinonaktifkan pada mode Puzzle Streak.
-                  </span>
-                )
-              ) : status !== 'solved' ? (
-                <>
-                  <button
-                    type="button"
-                    onClick={() => setShowHint(true)}
-                    className="inline-flex items-center gap-1.5 rounded-lg bg-amber-500/20 px-3.5 py-2 text-xs font-bold text-amber-300 ring-1 ring-amber-400/40 hover:bg-amber-500/30"
-                  >
-                    <Lightbulb className="h-3.5 w-3.5" />
-                    Minta Hint
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => loadPuzzle(activePuzzle)}
-                    className="inline-flex items-center gap-1.5 rounded-lg bg-[#34312d] px-3 py-2 text-xs font-semibold text-[#d6d1c7] hover:bg-[#413d38]"
-                  >
-                    <RotateCcw className="h-3.5 w-3.5" />
-                    Reset
-                  </button>
-                </>
-              ) : (
-                <button
-                  type="button"
-                  onClick={nextPuzzle}
-                  className="inline-flex items-center gap-1.5 rounded-lg bg-[#81b64c] px-4 py-2.5 text-xs font-extrabold text-[#161512] hover:bg-[#95c95e]"
-                >
-                  <Sparkles className="h-4 w-4" />
-                  Puzzle Berikutnya →
-                </button>
-              )}
-            </div>
-          </CoachPanel>
-
-          {/* Compact Puzzle Selector List (Adaptive Mode) */}
-          {puzzleMode === 'adaptive' && (
-            <div className="rounded-xl border border-white/10 bg-[#262421] p-4">
-              <div className="mb-2 flex items-center justify-between text-xs font-bold uppercase tracking-wider text-[#a6a29a]">
-                <span>Daftar Puzzle ({filteredPool.length})</span>
-                <span>Selesai: {progress.puzzlesSolved}</span>
-              </div>
-              <div className="max-h-60 space-y-1 overflow-y-auto pr-1">
-                {filteredPool.slice(0, 30).map((pz) => {
-                  const isCur = pz.id === activePuzzle.id;
-                  const isDone = progress.solvedPuzzleIds.includes(pz.id);
-                  return (
-                    <button
-                      key={pz.id}
-                      type="button"
-                      onClick={() => loadPuzzle(pz)}
-                      className={`flex w-full items-center justify-between rounded-lg px-3 py-2 text-left text-xs transition ${
-                        isCur
-                          ? 'bg-[#81b64c]/20 font-bold text-[#f0ece4] ring-1 ring-[#81b64c]/50'
-                          : 'bg-[#1c1a17] text-[#c7c2b8] hover:bg-white/5'
-                      }`}
-                    >
-                      <span className="flex items-center gap-2 truncate">
-                        {isDone && <CheckCircle2 className="h-3.5 w-3.5 shrink-0 text-[#95c95e]" />}
-                        <span className="truncate">{pz.title}</span>
+                      ? `Tepat! Streak ${streakCount} Berturut-turut!`
+                      : puzzleMode === 'rush'
+                        ? `Benar! Skor Rush ${rushScore}`
+                        : ratingDelta && ratingDelta > 0
+                          ? `Puzzle Terpecahkan! (+${ratingDelta} Rating)`
+                          : 'Puzzle Terpecahkan!'
+                    : revealedSolution
+                      ? `Solusi Dibuka (${ratingDelta ?? 0} Rating)`
+                      : status === 'wrong'
+                        ? puzzleMode === 'streak'
+                          ? 'Streak Terhenti — Pelajari Solusinya!'
+                          : puzzleMode === 'rush'
+                            ? rushEnded
+                              ? 'Rush Selesai (3 Salah) — Pelajari Solusinya!'
+                              : `Salah! (${rushStrikes}/${RUSH_MAX_STRIKES}) Lanjut cepat...`
+                            : wrongRefutation
+                              ? `${wrongRefutation.headline}${ratingDelta && ratingDelta < 0 ? ` (${ratingDelta})` : ''}`
+                              : `Langkah Kurang Tepat${ratingDelta && ratingDelta < 0 ? ` (${ratingDelta} Rating)` : ''} — Coba Lagi!`
+                        : `Giliran ${userColor === 'w' ? 'Putih' : 'Hitam'} — Temukan Taktik Terbaik!`,
+                explanation:
+                  status === 'solved' ||
+                  revealedSolution ||
+                  (puzzleMode === 'streak' && streakEnded) ||
+                  (puzzleMode === 'rush' && rushEnded)
+                    ? solutionExplanation
+                    : status === 'wrong' && wrongRefutation
+                      ? wrongRefutation.explanation
+                      : status === 'wrong'
+                        ? 'Cek lagi langkah pemaksa: Skak (Check), Makan Bidak (Capture), atau Ancaman Langsung (Threat).'
+                        : puzzleMode === 'rush'
+                          ? 'Cari taktik tercepat! Salah 3 kali atau waktu habis menghentikan Rush.'
+                          : puzzleMode === 'streak'
+                            ? 'Cari urutan langkah taktis paling kuat tanpa hint untuk menjaga streak tetap hidup!'
+                            : `Fokus pada pola ${activePuzzle.themes.map((t) => PUZZLE_THEME_LABELS[t]).join(', ')}. Gunakan Hint bertahap jika butuh petunjuk ide tanpa langsung melihat jawaban.`,
+                bestIdea:
+                  activeHint &&
+                  status !== 'solved' &&
+                  !revealedSolution &&
+                  !(puzzleMode === 'streak' && streakEnded) &&
+                  !(puzzleMode === 'rush' && rushEnded)
+                    ? `Hint ${activeHint.level}/3: ${activeHint.text}`
+                    : undefined,
+                arrows: [],
+                motifTags: activePuzzle.themes.map((t) => PUZZLE_THEME_LABELS[t]),
+                classification:
+                  status === 'solved'
+                    ? 'brilliant'
+                    : status === 'wrong' || revealedSolution
+                      ? 'mistake'
+                      : undefined,
+              }}
+            >
+              <div className="space-y-2.5">
+                <div className="flex flex-wrap items-center gap-2">
+                  {puzzleMode === 'rush' ? (
+                    rushEnded ? (
+                      <button
+                        type="button"
+                        onClick={startNewRush}
+                        className="btn-arena-primary inline-flex items-center gap-1.5 rounded-xl px-4 py-2.5 text-xs font-extrabold"
+                      >
+                        <Zap className="h-4 w-4" />
+                        Mulai Rush Baru
+                      </button>
+                    ) : (
+                      <span className="text-xs text-[#b5b1a9]">
+                        Otomatis lanjut ke puzzle berikutnya setiap benar/salah.
                       </span>
-                      <span className="ml-2 shrink-0 font-mono text-[11px] text-[#9c978d]">{pz.rating}</span>
-                    </button>
-                  );
-                })}
+                    )
+                  ) : puzzleMode === 'streak' ? (
+                    streakEnded ? (
+                      <button
+                        type="button"
+                        onClick={startNewStreak}
+                        className="btn-arena-amber inline-flex items-center gap-1.5 rounded-xl px-4 py-2.5 text-xs font-extrabold"
+                      >
+                        <Flame className="h-4 w-4" />
+                        Mulai Streak Baru
+                      </button>
+                    ) : status === 'solved' ? (
+                      <button
+                        type="button"
+                        onClick={nextPuzzle}
+                        className="btn-arena-primary inline-flex items-center gap-1.5 rounded-xl px-4 py-2.5 text-xs font-extrabold"
+                      >
+                        <Sparkles className="h-4 w-4" />
+                        Lanjut Streak #{streakCount + 1} →
+                      </button>
+                    ) : (
+                      <span className="text-xs text-[#b5b1a9]">
+                        Hint dinonaktifkan pada mode Puzzle Streak.
+                      </span>
+                    )
+                  ) : status !== 'solved' && !revealedSolution ? (
+                    <>
+                      <button
+                        type="button"
+                        disabled={hintLevel >= 3}
+                        onClick={() => {
+                          setUsedHint(true);
+                          setHintLevel((lvl) => Math.min(3, lvl + 1) as 0 | 1 | 2 | 3);
+                        }}
+                        className="btn-arena-amber inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-extrabold disabled:opacity-50"
+                      >
+                        <Lightbulb className="h-3.5 w-3.5" />
+                        {hintLevel === 0
+                          ? 'Hint 1: Ide'
+                          : hintLevel === 1
+                            ? 'Hint 2: Bidak'
+                            : hintLevel === 2
+                              ? 'Hint 3: Panah'
+                              : 'Hint Penuh'}
+                      </button>
+                      <button
+                        type="button"
+                        onClick={handleRevealSolution}
+                        className="inline-flex items-center gap-1.5 rounded-xl border border-rose-500/40 bg-rose-500/15 px-3.5 py-2 text-xs font-extrabold text-rose-300 transition hover:bg-rose-500/25"
+                      >
+                        <Eye className="h-3.5 w-3.5" />
+                        Lihat Solusi
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => loadPuzzle(activePuzzle)}
+                        className="btn-arena-secondary inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-bold"
+                      >
+                        <RotateCcw className="h-3.5 w-3.5" />
+                        Reset
+                      </button>
+                      <button
+                        type="button"
+                        onClick={nextPuzzle}
+                        className="btn-arena-secondary inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-bold"
+                      >
+                        <SkipForward className="h-3.5 w-3.5" />
+                        Lewati
+                      </button>
+                    </>
+                  ) : (
+                    <>
+                      <button
+                        type="button"
+                        onClick={nextPuzzle}
+                        className="btn-arena-primary inline-flex items-center gap-1.5 rounded-xl px-5 py-2.5 text-xs font-extrabold"
+                      >
+                        <Sparkles className="h-4 w-4" />
+                        Puzzle Berikutnya →
+                      </button>
+                      {onOpenInAnalysis && (
+                        <button
+                          type="button"
+                          onClick={() => onOpenInAnalysis(activePuzzle.fen)}
+                          className="btn-arena-secondary inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2.5 text-xs font-bold text-[#7dd3fc]"
+                        >
+                          <Cpu className="h-3.5 w-3.5" />
+                          Uji di Analisis Bebas
+                        </button>
+                      )}
+                    </>
+                  )}
+                </div>
+
+                {/* Compact Session History Strip (Adaptive Mode) */}
+                {puzzleMode === 'adaptive' && sessionLog.length > 0 && (
+                  <div className="flex flex-wrap items-center gap-1.5 pt-1">
+                    <span className="mr-1 text-[11px] font-bold text-[#b5b1a9]">Sesi ini:</span>
+                    {sessionLog.map((res, idx) => (
+                      <span
+                        key={idx}
+                        aria-label={res === 'win' ? 'Benar' : 'Salah'}
+                        className={`inline-flex h-5 w-5 items-center justify-center rounded-md ${
+                          res === 'win'
+                            ? 'bg-[#81b64c]/25 text-[#95c95e]'
+                            : 'bg-rose-500/20 text-rose-400'
+                        }`}
+                      >
+                        {res === 'win' ? (
+                          <Check className="h-3.5 w-3.5 stroke-[2.75]" />
+                        ) : (
+                          <X className="h-3.5 w-3.5 stroke-[2.75]" />
+                        )}
+                      </span>
+                    ))}
+                  </div>
+                )}
               </div>
-            </div>
-          )}
+            </CoachPanel>
+
+            {puzzleMode === 'adaptive' && (
+              <PuzzleListCard
+                puzzles={filteredPool}
+                activePuzzleId={activePuzzle.id}
+                solvedPuzzleIds={progress.solvedPuzzleIds}
+                totalSolvedCount={progress.puzzlesSolved}
+                onSelect={loadPuzzle}
+              />
+            )}
+          </div>
         </div>
-      </div>
+      )}
     </div>
   );
 }

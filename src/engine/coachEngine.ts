@@ -2,7 +2,7 @@ import { Chess, type Color, type PieceSymbol, type Square } from 'chess.js';
 import type { BoardArrow, CoachFeedback, EngineScore, MoveClassification, PieceColor } from '../types/chess';
 import { CLASSIFICATION_META, formatScore } from './moveClassifier';
 
-const PIECE_NAME_ID: Record<PieceSymbol, string> = {
+export const PIECE_NAME_ID: Record<PieceSymbol, string> = {
   p: 'Pion',
   n: 'Kuda',
   b: 'Gajah',
@@ -11,7 +11,7 @@ const PIECE_NAME_ID: Record<PieceSymbol, string> = {
   k: 'Raja',
 };
 
-const PIECE_VALUE: Record<PieceSymbol, number> = {
+export const PIECE_VALUE: Record<PieceSymbol, number> = {
   p: 1,
   n: 3,
   b: 3,
@@ -22,6 +22,7 @@ const PIECE_VALUE: Record<PieceSymbol, number> = {
 
 const FILES = 'abcdefgh';
 const CENTER_SQUARES = new Set(['e4', 'd4', 'e5', 'd5']);
+const EXTENDED_CENTER = new Set(['c3', 'd3', 'e3', 'f3', 'c4', 'd4', 'e4', 'f4', 'c5', 'd5', 'e5', 'f5', 'c6', 'd6', 'e6', 'f6']);
 
 function toCoords(sq: string): [number, number] {
   return [FILES.indexOf(sq[0]), Number(sq[1]) - 1];
@@ -32,7 +33,7 @@ function fromCoords(file: number, rank: number): Square | null {
   return `${FILES[file]}${rank + 1}` as Square;
 }
 
-interface AttackInfo {
+export interface AttackInfo {
   square: Square;
   piece: PieceSymbol;
   color: Color;
@@ -125,7 +126,7 @@ export function getDirectAttackers(chess: Chess, targetSq: Square, attackerColor
 }
 
 /** Finds all enemy pieces directly attacked BY the piece standing on `attackerSq`. */
-function getTargetsAttackedBy(chess: Chess, attackerSq: Square): AttackInfo[] {
+export function getTargetsAttackedBy(chess: Chess, attackerSq: Square): AttackInfo[] {
   const piece = chess.get(attackerSq);
   if (!piece) return [];
   const enemy: Color = piece.color === 'w' ? 'b' : 'w';
@@ -179,7 +180,7 @@ function getTargetsAttackedBy(chess: Chess, attackerSq: Square): AttackInfo[] {
 }
 
 /** Checks if a slider on `sq` creates a Pin or Skewer along one of its rays. */
-function detectPinOrSkewer(
+export function detectPinOrSkewer(
   chess: Chess,
   sq: Square,
 ): { kind: 'pin' | 'skewer'; front: AttackInfo; behind: AttackInfo } | null {
@@ -223,7 +224,7 @@ function detectPinOrSkewer(
 }
 
 /** Detects if vacating `fromSq` unblocks a friendly slider attacking an enemy King or valuable piece. */
-function detectDiscoveredAttack(
+export function detectDiscoveredAttack(
   chessAfter: Chess,
   fromSq: Square,
   toSq: Square,
@@ -241,7 +242,6 @@ function detectDiscoveredAttack(
   ];
 
   for (const { dir: [df, dr], sliders } of axes) {
-    // If moved piece stayed along the exact same line, it didn't uncover the line
     const dtf = tf - ff;
     const dtr = tr - fr;
     if (dtf * dr === dtr * df) continue;
@@ -305,8 +305,8 @@ function isPassedPawn(chess: Chess, sq: Square, color: Color): boolean {
 /** Returns true if a Knight on `sq` sits on a true Outpost (defended by own pawn, unattackable by enemy pawns). */
 function isKnightOutpost(chess: Chess, sq: Square, color: Color): boolean {
   const [nf, nr] = toCoords(sq);
-  if (color === 'w' && (nr < 3 || nr > 5)) return false; // ranks 4..6
-  if (color === 'b' && (nr < 2 || nr > 4)) return false; // ranks 3..5
+  if (color === 'w' && (nr < 3 || nr > 5)) return false;
+  if (color === 'b' && (nr < 2 || nr > 4)) return false;
 
   const pawnBackDir = color === 'w' ? -1 : 1;
   let defendedByPawn = false;
@@ -347,6 +347,23 @@ function detectRookFileType(chess: Chess, sq: Square, color: Color): 'open' | 's
   if (ownPawns === 0 && enemyPawns === 0) return 'open';
   if (ownPawns === 0 && enemyPawns > 0) return 'semi-open';
   return null;
+}
+
+/** Detects whether two friendly rooks are connected along the back rank after a move. */
+function areBackRankRooksConnected(chess: Chess, color: Color): boolean {
+  const rankIdx = color === 'w' ? 0 : 7;
+  const rookFiles: number[] = [];
+  for (let f = 0; f < 8; f++) {
+    const cell = chess.get(fromCoords(f, rankIdx)!);
+    if (cell && cell.color === color && cell.type === 'r') {
+      rookFiles.push(f);
+    }
+  }
+  if (rookFiles.length < 2) return false;
+  for (let f = rookFiles[0] + 1; f < rookFiles[1]; f++) {
+    if (chess.get(fromCoords(f, rankIdx)!)) return false;
+  }
+  return true;
 }
 
 /** Detects if `defenderColor`'s King is trapped on the back rank with no escape square while opponent has Rook/Queen. */
@@ -401,6 +418,19 @@ export function findHangingPieces(chess: Chess, owner: Color): AttackInfo[] {
   return hanging.sort((a, b) => PIECE_VALUE[b.piece] - PIECE_VALUE[a.piece]);
 }
 
+/** Computes total non-king material balance from `color`'s perspective. */
+function materialBalanceFor(chess: Chess, color: Color): number {
+  let score = 0;
+  for (const row of chess.board()) {
+    for (const cell of row) {
+      if (!cell || cell.type === 'k') continue;
+      const v = PIECE_VALUE[cell.type];
+      score += cell.color === color ? v : -v;
+    }
+  }
+  return score;
+}
+
 /** Checks if a move appears to be a material sacrifice (for Brilliant detection). */
 export function isTacticalSacrifice(fenBefore: string, uci: string): boolean {
   try {
@@ -411,7 +441,6 @@ export function isTacticalSacrifice(fenBefore: string, uci: string): boolean {
       promotion: uci[4] as PieceSymbol | undefined,
     });
     if (!move) return false;
-    // Ignore simple pawn moves or equal/winning captures
     if (move.piece === 'p') return false;
     const capturedVal = move.captured ? PIECE_VALUE[move.captured] : 0;
     const movedVal = PIECE_VALUE[move.piece];
@@ -443,6 +472,32 @@ export function uciToSan(fen: string, uci: string): string | undefined {
   }
 }
 
+export function uciSequenceToSan(fen: string, uciMoves: string[], maxPlies = uciMoves.length): string[] {
+  if (!uciMoves.length) return [];
+  let c: Chess;
+  try {
+    c = new Chess(fen);
+  } catch {
+    return [];
+  }
+  const out: string[] = [];
+  for (const u of uciMoves.slice(0, maxPlies)) {
+    if (!u || u.length < 4) break;
+    try {
+      const m = c.move({
+        from: u.slice(0, 2),
+        to: u.slice(2, 4),
+        promotion: u[4] as PieceSymbol | undefined,
+      });
+      if (!m) break;
+      out.push(m.san);
+    } catch {
+      break;
+    }
+  }
+  return out;
+}
+
 export interface MoveMotifSummary {
   tags: string[];
   descriptions: string[];
@@ -457,6 +512,10 @@ export function analyzeMoveMotifs(fenBefore: string, uci: string, ply = 1): Move
   const arrows: BoardArrow[] = [];
 
   if (!uci || uci.length < 4) return { tags, descriptions, arrows };
+  const chessBefore = new Chess(fenBefore);
+  const hangingBefore = findHangingPieces(chessBefore, chessBefore.turn());
+  const rooksConnectedBefore = areBackRankRooksConnected(chessBefore, chessBefore.turn());
+
   const chess = new Chess(fenBefore);
   let move;
   try {
@@ -471,11 +530,12 @@ export function analyzeMoveMotifs(fenBefore: string, uci: string, ply = 1): Move
   if (!move) return { tags, descriptions, arrows };
 
   const pieceName = PIECE_NAME_ID[move.piece];
+  const enemy: Color = move.color === 'w' ? 'b' : 'w';
 
   // Checkmate / Check
   if (chess.isCheckmate()) {
     tags.push('Checkmate');
-    descriptions.push(`${move.san} langsung menghasilkan Skakmat (Checkmate)!`);
+    descriptions.push(`${move.san} langsung menuntaskan Skakmat (Checkmate)!`);
     return { tags, descriptions, arrows, san: move.san };
   }
   if (chess.isCheck()) {
@@ -500,20 +560,23 @@ export function analyzeMoveMotifs(fenBefore: string, uci: string, ply = 1): Move
   if (move.captured) {
     const capName = PIECE_NAME_ID[move.captured];
     const diff = PIECE_VALUE[move.captured] - PIECE_VALUE[move.piece];
+    const defenders = getDirectAttackers(chess, move.to, move.color);
+    const enemyRecap = getDirectAttackers(chess, move.to, enemy);
+
     if (diff >= 2) {
       tags.push('Material Gain');
-      descriptions.push(`Memenangkan material berharga dengan memakan ${capName} lawan di ${move.to}.`);
-    } else {
-      const defenders = getDirectAttackers(chess, move.to, move.color);
-      const enemy: Color = move.color === 'w' ? 'b' : 'w';
-      const enemyRecap = getDirectAttackers(chess, move.to, enemy);
-      if (enemyRecap.length === 0) {
-        tags.push('Free Piece');
-        descriptions.push(`Mengambil ${capName} gratis di ${move.to} tanpa bisa dibalas lawan.`);
-      } else if (defenders.length > 0 && move.captured !== 'p') {
-        tags.push('Trade');
-        descriptions.push(`Menukar ${pieceName} dengan ${capName} di ${move.to} untuk menyederhanakan posisi.`);
-      }
+      descriptions.push(
+        `Memenangkan keunggulan materi dengan memakan ${capName} lawan di ${move.to} menggunakan ${pieceName}.`,
+      );
+    } else if (enemyRecap.length === 0) {
+      tags.push('Free Piece');
+      descriptions.push(`Mengambil ${capName} gratis di ${move.to} tanpa bisa dibalas lawan.`);
+    } else if (defenders.length > 0 && move.captured !== 'p') {
+      tags.push('Trade');
+      descriptions.push(`Menukar ${pieceName} dengan ${capName} di ${move.to} untuk menyederhanakan posisi.`);
+    } else if (move.captured === 'p' && CENTER_SQUARES.has(move.to)) {
+      tags.push('Center Control');
+      descriptions.push(`Merebut pion pusat di ${move.to} untuk membuka jalur serangan perwira.`);
     }
   }
 
@@ -543,13 +606,14 @@ export function analyzeMoveMotifs(fenBefore: string, uci: string, ply = 1): Move
   if (lineMotif) {
     if (lineMotif.kind === 'pin') {
       tags.push('Pin');
+      const pinKind = lineMotif.behind.piece === 'k' ? 'Pin Absolut (tak boleh bergerak)' : 'Pin';
       descriptions.push(
-        `Melakukan Pin pada ${PIECE_NAME_ID[lineMotif.front.piece]} di ${lineMotif.front.square} terhadap ${PIECE_NAME_ID[lineMotif.behind.piece]} di ${lineMotif.behind.square}.`,
+        `Menciptakan ${pinKind} pada ${PIECE_NAME_ID[lineMotif.front.piece]} di ${lineMotif.front.square} di depan ${PIECE_NAME_ID[lineMotif.behind.piece]} di ${lineMotif.behind.square}.`,
       );
     } else {
       tags.push('Skewer');
       descriptions.push(
-        `Menciptakan Skewer ke ${PIECE_NAME_ID[lineMotif.front.piece]} di ${lineMotif.front.square} untuk mengincar ${PIECE_NAME_ID[lineMotif.behind.piece]} di ${lineMotif.behind.square}.`,
+        `Menciptakan Skewer (tusukan tembus) ke ${PIECE_NAME_ID[lineMotif.front.piece]} di ${lineMotif.front.square} untuk merebut ${PIECE_NAME_ID[lineMotif.behind.piece]} di belakangnya (${lineMotif.behind.square}).`,
       );
     }
     arrows.push({ from: move.to, to: lineMotif.behind.square, color: 'yellow' });
@@ -568,7 +632,43 @@ export function analyzeMoveMotifs(fenBefore: string, uci: string, ply = 1): Move
     arrows.push({ from: discovered.slider.square, to: discovered.target.square, color: 'yellow' });
   }
 
-  // Passed Pawn, Knight Outpost, and Rook on Open/Semi-Open File
+  // Direct single-target threat against a higher-value or undefended enemy piece
+  if (descriptions.length === 0 && valuableTargets.length === 1 && valuableTargets[0].piece !== 'k') {
+    const t = valuableTargets[0];
+    const tDef = getDirectAttackers(chess, t.square, enemy);
+    if (tDef.length === 0 || PIECE_VALUE[t.piece] > PIECE_VALUE[move.piece]) {
+      tags.push('Tempo');
+      descriptions.push(
+        `Menyerang ${PIECE_NAME_ID[t.piece]} lawan di ${t.square} dengan tempo sehingga lawan terpaksa merespons.`,
+      );
+      arrows.push({ from: move.to, to: t.square, color: 'yellow' });
+    }
+  }
+
+  // Piece rescue or newly defending a hanging teammate
+  const hangingAfter = findHangingPieces(chess, move.color);
+  const hangingAfterSquares = new Set(hangingAfter.map((h) => h.square));
+  if (descriptions.length === 0 && hangingBefore.length > 0) {
+    const movedWasHanging = hangingBefore.find((h) => h.square === move.from);
+    if (movedWasHanging && !hangingAfterSquares.has(move.to)) {
+      tags.push('Piece Safety');
+      descriptions.push(
+        `Menyelamatkan ${pieceName} yang tadinya terancam di ${move.from} menuju petak aman ${move.to}.`,
+      );
+    } else {
+      const savedAlly = hangingBefore.find(
+        (h) => h.square !== move.from && !hangingAfterSquares.has(h.square),
+      );
+      if (savedAlly) {
+        tags.push('Defense');
+        descriptions.push(
+          `Melindungi ${PIECE_NAME_ID[savedAlly.piece]} di ${savedAlly.square} yang sebelumnya tidak terjaga dari serangan lawan.`,
+        );
+      }
+    }
+  }
+
+  // Positional motifs: Passed Pawn, Knight Outpost, 7th Rank Rook, Open File, Connected Rooks
   if (move.piece === 'p' && !move.promotion) {
     const [, rankIdx] = toCoords(move.to);
     const advanced = move.color === 'w' ? rankIdx >= 4 : rankIdx <= 3;
@@ -576,7 +676,7 @@ export function analyzeMoveMotifs(fenBefore: string, uci: string, ply = 1): Move
       tags.push('Passed Pawn');
       if (descriptions.length === 0) {
         descriptions.push(
-          `Mendorong Pion Bebas (Passed Pawn) ke ${move.to} — tak ada lagi pion lawan yang bisa menghalanginya menuju promosi!`,
+          `Mendorong Pion Bebas (Passed Pawn) ke ${move.to} — tak ada lagi pion lawan yang menghalanginya menuju promosi!`,
         );
       }
     }
@@ -588,17 +688,32 @@ export function analyzeMoveMotifs(fenBefore: string, uci: string, ply = 1): Move
       );
     }
   } else if (move.piece === 'r' && !move.captured) {
+    const [, rankIdx] = toCoords(move.to);
+    const isSeventh = (move.color === 'w' && rankIdx === 6) || (move.color === 'b' && rankIdx === 1);
     const fileType = detectRookFileType(chess, move.to, move.color);
-    if (fileType) {
+    if (isSeventh) {
+      tags.push('7th Rank');
+      if (descriptions.length === 0) {
+        descriptions.push(
+          `Menyusupkan Benteng ke baris ke-7 (${move.to}) untuk memotong Raja lawan dan menekan barisan pionnya!`,
+        );
+      }
+    } else if (fileType) {
       tags.push(fileType === 'open' ? 'Open File' : 'Semi-Open File');
       if (descriptions.length === 0) {
         descriptions.push(
           fileType === 'open'
-            ? `Menempatkan Benteng di lajur terbuka (Open File ${move.to[0]}) untuk mengontrol ruang dan menyiapkan infiltrasi.`
+            ? `Menempatkan Benteng di lajur terbuka (Open File ${move.to[0]}) untuk mengontrol jalur dan menyiapkan infiltrasi.`
             : `Menempatkan Benteng di lajur semi-terbuka (${move.to[0]}) untuk menekan target pion lawan.`,
         );
       }
     }
+  }
+
+  // Connected Rooks
+  if (descriptions.length === 0 && !rooksConnectedBefore && areBackRankRooksConnected(chess, move.color)) {
+    tags.push('Connected Rooks');
+    descriptions.push(`Menghubungkan kedua Benteng di baris belakang sehingga pertahanan & koordinasi siap menyerang.`);
   }
 
   // Opening principles (first 16 plies)
@@ -618,12 +733,115 @@ export function analyzeMoveMotifs(fenBefore: string, uci: string, ply = 1): Move
     }
   }
 
-  // Check fallback description
-  if (chess.isCheck() && descriptions.length === 0) {
-    descriptions.push(`Memberikan Skak (Check) dengan ${pieceName} di ${move.to} untuk memaksa respons Raja lawan.`);
+  // Endgame king centralization or piece centralization fallback
+  if (descriptions.length === 0) {
+    if (move.piece === 'k' && ply > 24 && EXTENDED_CENTER.has(move.to)) {
+      tags.push('King Activity');
+      descriptions.push(`Mengaktifkan Raja menuju pusat (${move.to}) agar ikut bertarung di fase endgame.`);
+    } else if (chess.isCheck()) {
+      descriptions.push(`Memberikan Skak (Check) dengan ${pieceName} di ${move.to} untuk memaksa respons Raja lawan.`);
+    } else if ((move.piece === 'n' || move.piece === 'b' || move.piece === 'q') && EXTENDED_CENTER.has(move.to)) {
+      tags.push('Piece Activity');
+      descriptions.push(`Memusatkan ${pieceName} ke ${move.to} agar menjangkau kedua sayap papan dengan lebih aktif.`);
+    }
   }
 
   return { tags, descriptions, arrows, san: move.san };
+}
+
+export interface PvOutcomeSummary {
+  firstMoveSan: string;
+  firstMoveUci: string;
+  sanLine: string[];
+  leadsToMate: boolean;
+  mateInPlies: number | null;
+  materialGain: number;
+  promotedTo?: PieceSymbol;
+  keyMotifText?: string;
+  keyMotifTags: string[];
+}
+
+/** Simulates up to 5 plies of a Stockfish PV to extract concrete material gain, mate, and tactical motifs. */
+export function summarizePvSequence(
+  startFen: string,
+  pvUci: string[] | undefined,
+  actorColor: Color,
+  ply = 1,
+): PvOutcomeSummary | null {
+  if (!pvUci || pvUci.length === 0 || pvUci[0].length < 4) return null;
+  let chess: Chess;
+  try {
+    chess = new Chess(startFen);
+  } catch {
+    return null;
+  }
+
+  const startMat = materialBalanceFor(chess, actorColor);
+  const firstMotif = analyzeMoveMotifs(startFen, pvUci[0], ply);
+  const sanLine: string[] = [];
+  let leadsToMate = false;
+  let mateInPlies: number | null = null;
+  let promotedTo: PieceSymbol | undefined;
+  let keyMotifText = firstMotif.descriptions[0];
+  const keyMotifTags = new Set<string>(firstMotif.tags);
+
+  const limit = Math.min(5, pvUci.length);
+  for (let i = 0; i < limit; i++) {
+    const u = pvUci[i];
+    if (!u || u.length < 4) break;
+    const fenBeforeStep = chess.fen();
+    let m;
+    try {
+      m = chess.move({
+        from: u.slice(0, 2),
+        to: u.slice(2, 4),
+        promotion: u[4] as PieceSymbol | undefined,
+      });
+    } catch {
+      break;
+    }
+    if (!m) break;
+    sanLine.push(m.san);
+    if (m.color === actorColor && m.promotion) promotedTo = m.promotion;
+
+    if (chess.isCheckmate() && m.color === actorColor) {
+      leadsToMate = true;
+      mateInPlies = i + 1;
+      keyMotifTags.add('Checkmate');
+      break;
+    }
+
+    // If first move was quiet setup, check whether actor's follow-up move delivers a fork/pin/skewer/discovery
+    if (i === 2 && m.color === actorColor && !keyMotifText) {
+      const followMotif = analyzeMoveMotifs(fenBeforeStep, u, ply + i);
+      if (followMotif.descriptions[0]) {
+        keyMotifText = followMotif.descriptions[0];
+        followMotif.tags.forEach((t) => keyMotifTags.add(t));
+      }
+    }
+  }
+
+  if (sanLine.length === 0) return null;
+  const endMat = materialBalanceFor(chess, actorColor);
+
+  return {
+    firstMoveSan: sanLine[0],
+    firstMoveUci: pvUci[0],
+    sanLine,
+    leadsToMate,
+    mateInPlies,
+    materialGain: endMat - startMat,
+    promotedTo,
+    keyMotifText,
+    keyMotifTags: Array.from(keyMotifTags),
+  };
+}
+
+function lowerFirst(s: string): string {
+  if (!s) return s;
+  // Keep piece SAN symbols (e.g. Qxh7, Nf3, O-O) capitalized
+  if (/^[KQRBN][a-h1-8x]/.test(s) || /^O-O/.test(s)) return s;
+  return s.charAt(0).toLowerCase() + s.slice(1);
 }
 
 export interface ExplainMoveInput {
@@ -638,6 +856,8 @@ export interface ExplainMoveInput {
   evalAfter: EngineScore;
   bestMoveUci?: string;
   pvUci?: string[];
+  /** Stockfish's best refutation PV starting from `fenAfter` (for opponent punishing a bad move). */
+  refutationPvUci?: string[];
   openingName?: string;
 }
 
@@ -647,6 +867,7 @@ export function explainMove(input: ExplainMoveInput): CoachFeedback {
   const playedMotifs = analyzeMoveMotifs(input.fenBefore, input.playedUci, input.ply);
   const arrows: BoardArrow[] = [];
   const motifTags = new Set<string>(playedMotifs.tags);
+  const enemyColor: Color = input.color === 'w' ? 'b' : 'w';
 
   const isBad =
     input.classification === 'inaccuracy' ||
@@ -675,6 +896,17 @@ export function explainMove(input: ExplainMoveInput): CoachFeedback {
   // Build explanation for BAD moves
   if (isBad) {
     const reasons: string[] = [];
+    const refutation = summarizePvSequence(input.fenAfter, input.refutationPvUci, enemyColor, input.ply + 1);
+    const bestOutcome = summarizePvSequence(
+      input.fenBefore,
+      input.pvUci && input.pvUci.length > 0
+        ? input.pvUci
+        : input.bestMoveUci
+          ? [input.bestMoveUci]
+          : undefined,
+      input.color,
+      input.ply,
+    );
 
     // 1. Walked into forced mate or missed forced mate
     const opponentGotMate =
@@ -688,22 +920,32 @@ export function explainMove(input: ExplainMoveInput): CoachFeedback {
 
     if (opponentGotMate) {
       motifTags.add('Mate Threat');
+      const punishText = refutation
+        ? ` Lawan langsung menghukum lewat ${refutation.sanLine.slice(0, 4).join(' → ')}!`
+        : '';
       reasons.push(
-        `Langkah ${input.playedSan} membuka ancaman skakmat paksa lawan dalam ${Math.abs(input.evalAfter.value)} langkah!`,
+        `Langkah ${input.playedSan} membuka Skakmat paksa lawan dalam ${Math.abs(input.evalAfter.value)} langkah!${punishText}`,
       );
+      if (refutation) {
+        arrows.push({
+          from: refutation.firstMoveUci.slice(0, 2),
+          to: refutation.firstMoveUci.slice(2, 4),
+          color: 'red',
+        });
+      }
     } else if (playerMissedMate) {
       motifTags.add('Missed Mate');
-      reasons.push(`Kamu melewatkan peluang Skakmat paksa yang sudah tersedia di posisi ini.`);
+      const mateSeq = bestOutcome ? ` (${bestOutcome.sanLine.slice(0, 4).join(' → ')})` : '';
+      reasons.push(`Kamu melewatkan Skakmat paksa yang sudah tersedia di posisi ini${mateSeq}.`);
     }
 
-    // 2. Left a piece hanging or Back-Rank Weakness
-    if (hangingOwn.length > 0) {
+    // 2. Left a piece hanging or opponent has a concrete tactical refutation PV
+    if (hangingOwn.length > 0 && !opponentGotMate) {
       const h = hangingOwn[0];
       motifTags.add('Hanging Piece');
       reasons.push(
         `Setelah ${input.playedSan}, ${PIECE_NAME_ID[h.piece]} di ${h.square} menjadi tidak terjaga (Hanging Piece) dan rawan direbut lawan.`,
       );
-      const enemyColor: Color = input.color === 'w' ? 'b' : 'w';
       const attackers = getDirectAttackers(afterChess, h.square, enemyColor);
       if (attackers[0]) {
         arrows.push({ from: attackers[0].square, to: h.square, color: 'red' });
@@ -716,7 +958,43 @@ export function explainMove(input: ExplainMoveInput): CoachFeedback {
       }
     }
 
-    // 3. Fallback explanation using eval shift
+    // 3. Concrete Stockfish refutation sequence when available (explains WHY the move fails!)
+    if (reasons.length === 0 && refutation) {
+      arrows.push({
+        from: refutation.firstMoveUci.slice(0, 2),
+        to: refutation.firstMoveUci.slice(2, 4),
+        color: 'red',
+      });
+      const seqStr = refutation.sanLine.slice(0, 4).join(' → ');
+      if (refutation.leadsToMate) {
+        motifTags.add('Mate Threat');
+        reasons.push(`Setelah ${input.playedSan}, lawan menghukum dengan ${refutation.firstMoveSan} (${seqStr}) yang memaksa Skakmat!`);
+      } else if (refutation.materialGain >= 2) {
+        motifTags.add('Tactical Refutation');
+        const detail = refutation.keyMotifText ? ` (${lowerFirst(refutation.keyMotifText)})` : '';
+        reasons.push(
+          `Setelah ${input.playedSan}, lawan bisa menghukum dengan ${refutation.firstMoveSan}${detail} — dalam garis ${seqStr}, kamu rugi sekitar ${refutation.materialGain} poin materi.`,
+        );
+      } else if (refutation.keyMotifText) {
+        reasons.push(
+          `${input.playedSan} memberi lawan balasan kuat ${refutation.firstMoveSan}: ${lowerFirst(refutation.keyMotifText)} (${seqStr}).`,
+        );
+      } else if (input.classification === 'miss' && bestOutcome) {
+        const pay =
+          bestOutcome.materialGain >= 2
+            ? ` yang memenangkan +${bestOutcome.materialGain} poin materi`
+            : '';
+        reasons.push(
+          `${input.playedSan} melewatkan peluang taktis besar lewat ${bestOutcome.firstMoveSan}${pay} (evaluasi turun dari ${formatScore(input.evalBefore)} ke ${formatScore(input.evalAfter)}).`,
+        );
+      } else {
+        reasons.push(
+          `${input.playedSan} membiarkan lawan mengambil inisiatif lewat ${seqStr} (evaluasi bergeser dari ${formatScore(input.evalBefore)} menjadi ${formatScore(input.evalAfter)}).`,
+        );
+      }
+    }
+
+    // 4. Fallback explanation using eval shift
     if (reasons.length === 0) {
       if (input.classification === 'miss') {
         reasons.push(
@@ -724,12 +1002,12 @@ export function explainMove(input: ExplainMoveInput): CoachFeedback {
         );
       } else {
         reasons.push(
-          `${input.playedSan} melemahkan posisi dan memberi inisiatif balik ke lawan (evaluasi bergeser dari ${formatScore(input.evalBefore)} menjadi ${formatScore(input.evalAfter)}).`,
+          `${input.playedSan} melemahkan koordinasi posisi dan memberi inisiatif balik ke lawan (evaluasi bergeser dari ${formatScore(input.evalBefore)} menjadi ${formatScore(input.evalAfter)}).`,
         );
       }
     }
 
-    // Compare with best move from Stockfish
+    // Compare with best move from Stockfish + multi-ply PV payoff
     let bestIdea: string | undefined;
     if (input.bestMoveUci && input.bestMoveUci !== input.playedUci) {
       const bestMotifs = analyzeMoveMotifs(input.fenBefore, input.bestMoveUci, input.ply);
@@ -737,10 +1015,26 @@ export function explainMove(input: ExplainMoveInput): CoachFeedback {
       bestMotifs.tags.forEach((t) => motifTags.add(t));
       arrows.push({ from: input.bestMoveUci.slice(0, 2), to: input.bestMoveUci.slice(2, 4), color: 'green' });
 
-      const bestReason =
-        bestMotifs.descriptions[0] ||
-        `menjaga koordinasi perwira tetap solid dan mempertahankan evaluasi ${formatScore(input.evalBefore)}.`;
-      bestIdea = `Lebih baik mainkan ${bestSan}: ${bestReason.charAt(0).toLowerCase()}${bestReason.slice(1)}`;
+      const seqSuffix =
+        bestOutcome && bestOutcome.sanLine.length >= 2
+          ? ` (${bestOutcome.sanLine.slice(0, 4).join(' → ')})`
+          : '';
+
+      let bestReason: string;
+      if (bestOutcome?.leadsToMate) {
+        bestReason = `langsung memaksa Skakmat${seqSuffix}!`;
+      } else if (bestOutcome && bestOutcome.materialGain >= 2) {
+        const motifPart = bestMotifs.descriptions[0] ? `${lowerFirst(bestMotifs.descriptions[0])} ` : '';
+        bestReason = `${motifPart}memenangkan sekitar +${bestOutcome.materialGain} poin materi${seqSuffix}.`;
+      } else if (bestMotifs.descriptions[0]) {
+        bestReason = `${lowerFirst(bestMotifs.descriptions[0])}${seqSuffix}`;
+      } else if (seqSuffix) {
+        bestReason = `menjaga kendali posisi lewat garis${seqSuffix} (eval ${formatScore(input.evalBefore)}).`;
+      } else {
+        bestReason = `menjaga koordinasi perwira tetap solid dan mempertahankan evaluasi ${formatScore(input.evalBefore)}.`;
+      }
+
+      bestIdea = `Lebih baik mainkan ${bestSan}: ${bestReason}`;
     }
 
     const headlinePrefix =
@@ -768,36 +1062,25 @@ export function explainMove(input: ExplainMoveInput): CoachFeedback {
     arrows.push({ from: input.playedUci.slice(0, 2), to: input.playedUci.slice(2, 4), color: 'green' });
   }
 
+  const pvOutcome = summarizePvSequence(input.fenBefore, input.pvUci, input.color, input.ply);
   let explanation = playedMotifs.descriptions[0];
   if (!explanation) {
     if (input.classification === 'brilliant') {
       explanation = `${input.playedSan} adalah pengorbanan taktis luar biasa yang membuka serangan menentukan!`;
     } else if (input.classification === 'great') {
       explanation = `${input.playedSan} adalah satu-satunya langkah akurat yang menjaga atau membalikkan keunggulan di posisi kritis ini.`;
+    } else if (pvOutcome && pvOutcome.materialGain >= 2) {
+      explanation = `${input.playedSan} adalah langkah kuat yang membuka peluang keunggulan +${pvOutcome.materialGain} poin materi (${pvOutcome.sanLine.slice(0, 4).join(' → ')}).`;
     } else if (input.classification === 'best') {
-      explanation = `${input.playedSan} adalah langkah terbaik engine — memperbaiki aktivitas perwira dan menjaga tekanan (eval ${formatScore(input.evalAfter)}).`;
+      explanation = `${input.playedSan} adalah langkah terbaik engine — memperbaiki koordinasi perwira dan menjaga inisiatif (eval ${formatScore(input.evalAfter)}).`;
     } else {
-      explanation = `${input.playedSan} adalah langkah solid yang menjaga posisi tetap terkendali (eval ${formatScore(input.evalAfter)}).`;
+      explanation = `${input.playedSan} adalah langkah solid yang menjaga struktur dan aktivitas perwira tetap terkendali (eval ${formatScore(input.evalAfter)}).`;
     }
   }
 
   let bestIdea: string | undefined;
   if (input.pvUci && input.pvUci.length >= 2) {
-    // Show concise continuation idea
-    const temp = new Chess(input.fenBefore);
-    const sanLine: string[] = [];
-    for (const u of input.pvUci.slice(0, 4)) {
-      try {
-        const m = temp.move({
-          from: u.slice(0, 2),
-          to: u.slice(2, 4),
-          promotion: u[4] as PieceSymbol | undefined,
-        });
-        if (m) sanLine.push(m.san);
-      } catch {
-        break;
-      }
-    }
+    const sanLine = uciSequenceToSan(input.fenBefore, input.pvUci, 4);
     if (sanLine.length >= 2) {
       bestIdea = `Garis lanjutan utama: ${sanLine.join(' → ')}`;
     }

@@ -10,13 +10,21 @@ import {
   Trophy,
   Undo2,
 } from 'lucide-react';
-import type { BoardArrow, CoachFeedback, EndgameItem, UserProgress, UserSettings } from '../types/chess';
+import type {
+  BoardArrow,
+  CoachFeedback,
+  EndgameItem,
+  EngineScore,
+  UserProgress,
+  UserSettings,
+} from '../types/chess';
 import { ENDGAMES } from '../data/endgames';
 import { TIER_META } from '../data/lessons';
 import { ChessBoard } from '../components/ChessBoard';
 import { CoachPanel } from '../components/CoachPanel';
+import { EvalBar } from '../components/EvalBar';
 import { explainMove, uciToSan } from '../engine/coachEngine';
-import { scoreToWinPercentForColor } from '../engine/moveClassifier';
+import { classifyMove, scoreToWinPercentForColor } from '../engine/moveClassifier';
 import { stockfishService } from '../engine/stockfishWorker';
 import { playChessSound } from '../utils/sound';
 
@@ -24,6 +32,13 @@ interface EndgamesPageProps {
   progress: UserProgress;
   settings: UserSettings;
   onCompleteEndgame: (endgameId: string) => void;
+}
+
+interface CachedBeforeEval {
+  fen: string;
+  score: EngineScore;
+  bestMove: string;
+  pvUci: string[];
 }
 
 export function EndgamesPage({ progress, settings, onCompleteEndgame }: EndgamesPageProps) {
@@ -36,9 +51,12 @@ export function EndgamesPage({ progress, settings, onCompleteEndgame }: Endgames
   const [thinking, setThinking] = useState(false);
   const [status, setStatus] = useState<'playing' | 'success' | 'failed'>('playing');
   const [coachFeedback, setCoachFeedback] = useState<CoachFeedback | null>(null);
+  const [liveScore, setLiveScore] = useState<EngineScore>({ type: 'cp', value: 0 });
+  const [pendingBotReplyUci, setPendingBotReplyUci] = useState<string | null>(null);
 
   const chessRef = useRef<Chess>(new Chess());
   const abortRef = useRef<AbortController | null>(null);
+  const beforeEvalRef = useRef<CachedBeforeEval | null>(null);
 
   useEffect(() => {
     return () => {
@@ -47,10 +65,34 @@ export function EndgamesPage({ progress, settings, onCompleteEndgame }: Endgames
     };
   }, []);
 
+  const warmEvalForTurn = async (targetFen: string, signal: AbortSignal) => {
+    try {
+      const res = await stockfishService.analyzePosition(targetFen, {
+        depth: 12,
+        movetimeMs: 180,
+        skillLevel: 20,
+        signal,
+      });
+      if (signal.aborted) return;
+      beforeEvalRef.current = {
+        fen: targetFen,
+        score: res.topScore,
+        bestMove: res.bestMove,
+        pvUci: res.lines[0]?.uciMoves ?? (res.bestMove ? [res.bestMove] : []),
+      };
+      setLiveScore(res.topScore);
+    } catch {
+      // Ignore abort
+    }
+  };
+
   const startEndgame = (eg: EndgameItem) => {
     abortRef.current?.abort();
+    const ctrl = new AbortController();
+    abortRef.current = ctrl;
     const c = new Chess(eg.fen);
     chessRef.current = c;
+    beforeEvalRef.current = null;
     setSelected(eg);
     setFen(c.fen());
     setLastMove(null);
@@ -59,21 +101,29 @@ export function EndgamesPage({ progress, settings, onCompleteEndgame }: Endgames
     setUserMovesCount(0);
     setThinking(false);
     setStatus('playing');
+    setPendingBotReplyUci(null);
+    setLiveScore({ type: 'cp', value: eg.objective === 'win' ? (eg.userColor === 'w' ? 350 : -350) : 0 });
     setCoachFeedback({
-      headline: `${eg.objective === 'win' ? 'Target: Menangkan Posisi!' : `Target: Pertahankan Seri (${eg.drawTargetMoves ?? 8} langkah)!`}`,
+      headline:
+        eg.objective === 'win'
+          ? 'Target: Menangkan Posisi Ini!'
+          : `Target: Pertahankan Seri (${eg.drawTargetMoves ?? 8} langkah)!`,
       explanation: eg.principle,
       arrows: [],
       motifTags: [TIER_META[eg.tier].label, eg.objective === 'win' ? 'Win' : 'Draw'],
     });
+    void warmEvalForTurn(c.fen(), ctrl.signal);
   };
 
   if (!selected) {
     return (
-      <div className="mx-auto max-w-5xl space-y-6 p-4 pb-20 md:p-6">
+      <div className="mx-auto max-w-[1160px] space-y-6 p-4 pb-24 md:p-7">
         <div>
-          <h1 className="text-2xl font-extrabold text-[#f0ece4]">Endgame Trainer</h1>
-          <p className="mt-1 text-sm text-[#a6a29a]">
-            Praktikkan {ENDGAMES.length} teknik endgame terpenting dari Pemula hingga Pro secara langsung melawan Stockfish dengan panduan prinsip dari Coach.
+          <h1 className="text-2xl font-extrabold tracking-tight text-white md:text-3xl">
+            Endgame Trainer
+          </h1>
+          <p className="mt-1 max-w-2xl text-sm text-[#c4c0b9]">
+            Praktikkan {ENDGAMES.length} teknik endgame terpenting dari Pemula hingga Pro secara langsung melawan Stockfish — lengkap dengan Eval Bar dan koreksi Coach otomatis di setiap langkah!
           </p>
         </div>
 
@@ -85,34 +135,34 @@ export function EndgamesPage({ progress, settings, onCompleteEndgame }: Endgames
                 key={eg.id}
                 type="button"
                 onClick={() => startEndgame(eg)}
-                className="group flex flex-col justify-between rounded-xl border border-white/10 bg-[#262421] p-5 text-left transition hover:border-[#81b64c]/50 hover:bg-[#2c2926]"
+                className="arena-tile group flex flex-col justify-between rounded-2xl p-5 text-left"
               >
                 <div>
                   <div className="flex items-center justify-between gap-2">
                     <div className="flex items-center gap-2">
-                      <span className={`rounded-full border px-2.5 py-0.5 text-[10px] font-bold ${TIER_META[eg.tier].badgeClass}`}>
+                      <span className={`rounded-full border px-2.5 py-0.5 text-[11px] font-bold ${TIER_META[eg.tier].badgeClass}`}>
                         {TIER_META[eg.tier].label}
                       </span>
-                      <span className="inline-flex items-center gap-1 rounded bg-[#34312d] px-2 py-0.5 text-[10px] font-bold text-[#d6d1c7]">
+                      <span className="inline-flex items-center gap-1 rounded-md bg-[#383531] px-2 py-0.5 text-[11px] font-bold text-[#e2dfd9]">
                         {eg.objective === 'win' ? (
                           <>
                             <Trophy className="h-3 w-3 text-amber-400" /> Menang
                           </>
                         ) : (
                           <>
-                            <Shield className="h-3 w-3 text-sky-400" /> Seri
+                            <Shield className="h-3 w-3 text-[#38bdf8]" /> Seri
                           </>
                         )}
                       </span>
                     </div>
                     {done && <CheckCircle2 className="h-4 w-4 text-[#95c95e]" />}
                   </div>
-                  <h3 className="mt-2.5 text-base font-extrabold text-[#f0ece4] group-hover:text-[#b4e082]">
+                  <h3 className="mt-3 text-base font-extrabold text-white group-hover:text-[#a6d973]">
                     {eg.title}
                   </h3>
-                  <p className="mt-1 text-xs leading-relaxed text-[#b2ada3]">{eg.principle}</p>
+                  <p className="mt-1 text-xs leading-relaxed text-[#c4c0b9]">{eg.principle}</p>
                 </div>
-                <div className="mt-4 flex items-center gap-1.5 border-t border-white/10 pt-2.5 text-xs font-bold text-[#95c95e]">
+                <div className="mt-4 flex items-center gap-1.5 border-t border-[#3a3733] pt-3 text-xs font-extrabold text-[#95c95e]">
                   <Crown className="h-3.5 w-3.5" />
                   Latih Langsung vs Stockfish →
                 </div>
@@ -124,11 +174,70 @@ export function EndgamesPage({ progress, settings, onCompleteEndgame }: Endgames
     );
   }
 
+  const playEngineReplyUci = (replyUci: string) => {
+    const c = chessRef.current;
+    setPendingBotReplyUci(null);
+    const opp = c.move({
+      from: replyUci.slice(0, 2),
+      to: replyUci.slice(2, 4),
+      promotion: replyUci[4] as PieceSymbol | undefined,
+    });
+    if (opp) {
+      setFen(c.fen());
+      setLastMove({ from: opp.from, to: opp.to });
+      playChessSound(c.inCheck() ? 'check' : opp.captured ? 'capture' : 'move', settings.soundEnabled);
+    }
+
+    if (c.isCheckmate()) {
+      setStatus('failed');
+      playChessSound('wrong', settings.soundEnabled);
+      setCoachFeedback({
+        headline: 'Stockfish Menemukan Skakmat — Coba Lagi!',
+        explanation: 'Gunakan tombol Ulang Posisi untuk mencoba teknik endgame ini lagi.',
+        arrows: [],
+        motifTags: ['Retry'],
+        classification: 'blunder',
+      });
+      return;
+    }
+    if (c.isDraw()) {
+      if (selected.objective === 'draw') {
+        setStatus('success');
+        playChessSound('correct', settings.soundEnabled);
+        onCompleteEndgame(selected.id);
+        setCoachFeedback({
+          headline: 'Pertahanan Seri Berhasil! (+45 XP)',
+          explanation: 'Kamu berhasil memaksa hasil seri melawan Stockfish!',
+          arrows: [],
+          motifTags: ['Draw Held'],
+          classification: 'great',
+        });
+      } else {
+        setStatus('failed');
+        setCoachFeedback({
+          headline: 'Posisi Berakhir Seri — Coba Lagi!',
+          explanation: 'Target posisi ini adalah menang penuh. Tekan Undo atau Ulang Posisi.',
+          arrows: [],
+          motifTags: ['Draw'],
+          classification: 'mistake',
+        });
+      }
+      return;
+    }
+
+    // Pre-warm eval for the player's next turn
+    abortRef.current?.abort();
+    const ctrl = new AbortController();
+    abortRef.current = ctrl;
+    void warmEvalForTurn(c.fen(), ctrl.signal);
+  };
+
   const handleEndgameMove = async (from: string, to: string, promotion?: 'q' | 'r' | 'b' | 'n') => {
-    if (status !== 'playing' || thinking) return false;
+    if (status !== 'playing' || thinking || pendingBotReplyUci) return false;
     const c = chessRef.current;
     if (c.turn() !== selected.userColor) return false;
 
+    const fenBefore = c.fen();
     let moved;
     try {
       moved = c.move({ from, to, promotion });
@@ -137,9 +246,11 @@ export function EndgamesPage({ progress, settings, onCompleteEndgame }: Endgames
     }
     if (!moved) return false;
 
+    const uci = `${moved.from}${moved.to}${moved.promotion ?? ''}`;
+    const fenAfter = c.fen();
     const nextCount = userMovesCount + 1;
     setUserMovesCount(nextCount);
-    setFen(c.fen());
+    setFen(fenAfter);
     setLastMove({ from: moved.from, to: moved.to });
     setArrows([]);
     setHintSquares([]);
@@ -190,7 +301,7 @@ export function EndgamesPage({ progress, settings, onCompleteEndgame }: Endgames
         playChessSound('wrong', settings.soundEnabled);
         setCoachFeedback({
           headline: 'Berakhir Seri (Stalemate / Pat)!',
-          explanation: 'Waspadai Stalemate saat mendesak Raja lawan di tepi papan. Ulangi posisi atau tekan Undo untuk mencari skakmat!',
+          explanation: 'Waspadai Stalemate saat mendesak Raja lawan di tepi papan. Tekan Undo untuk memperbaiki langkah terakhir!',
           arrows: [],
           motifTags: ['Stalemate'],
           classification: 'mistake',
@@ -199,80 +310,108 @@ export function EndgamesPage({ progress, settings, onCompleteEndgame }: Endgames
       return true;
     }
 
-    // Engine reply
+    // Live Stockfish Endgame Evaluation + Engine Reply
     abortRef.current?.abort();
     const ctrl = new AbortController();
     abortRef.current = ctrl;
     setThinking(true);
 
     try {
-      await new Promise((r) => setTimeout(r, 220));
-      const res = await stockfishService.analyzePosition(c.fen(), {
+      const cached = beforeEvalRef.current?.fen === fenBefore ? beforeEvalRef.current : null;
+      let beforeScore = cached?.score;
+      let beforeBest = cached?.bestMove;
+      let beforePv = cached?.pvUci;
+
+      if (!cached) {
+        const bRes = await stockfishService.analyzePosition(fenBefore, {
+          depth: 11,
+          movetimeMs: 160,
+          skillLevel: 20,
+          signal: ctrl.signal,
+        });
+        if (ctrl.signal.aborted) return true;
+        beforeScore = bRes.topScore;
+        beforeBest = bRes.bestMove;
+        beforePv = bRes.lines[0]?.uciMoves ?? (bRes.bestMove ? [bRes.bestMove] : []);
+      }
+
+      const afterRes = await stockfishService.analyzePosition(fenAfter, {
         depth: 11,
-        movetimeMs: 240,
+        movetimeMs: 220,
         skillLevel: 18,
         signal: ctrl.signal,
       });
       if (ctrl.signal.aborted) return true;
 
-      // For Draw-objective endgames (Philidor), check if user survived target moves while holding equal eval (>= 35% win/draw chance)
-      if (selected.objective === 'draw' && nextCount >= (selected.drawTargetMoves ?? 8)) {
-        const userWinPct = scoreToWinPercentForColor(res.topScore, selected.userColor);
-        if (userWinPct >= 35) {
-          setThinking(false);
-          setStatus('success');
-          playChessSound('correct', settings.soundEnabled);
-          onCompleteEndgame(selected.id);
-          setCoachFeedback({
-            headline: 'Pertahanan Philidor Sukses! (+45 XP)',
-            explanation: `Kamu bertahan solid selama ${nextCount} langkah melawan Stockfish tanpa kehilangan keseimbangan posisi!`,
-            arrows: [],
-            motifTags: ['Philidor Defense', 'Draw Held'],
-            classification: 'great',
-          });
-          return true;
-        }
+      setLiveScore(afterRes.topScore);
+      const userWinAfter = scoreToWinPercentForColor(afterRes.topScore, selected.userColor);
+
+      // For Draw-objective endgames (Philidor, Wrong Bishop), check if survival target met cleanly
+      if (selected.objective === 'draw' && nextCount >= (selected.drawTargetMoves ?? 8) && userWinAfter >= 35) {
+        setThinking(false);
+        setStatus('success');
+        playChessSound('correct', settings.soundEnabled);
+        onCompleteEndgame(selected.id);
+        setCoachFeedback({
+          headline: 'Pertahanan Seri Sukses! (+45 XP)',
+          explanation: `Kamu bertahan solid selama ${nextCount} langkah melawan Stockfish tanpa kehilangan keseimbangan posisi!`,
+          arrows: [],
+          motifTags: ['Endgame Defense', 'Draw Held'],
+          classification: 'great',
+        });
+        return true;
       }
 
-      if (res.bestMove) {
-        const opp = c.move({
-          from: res.bestMove.slice(0, 2),
-          to: res.bestMove.slice(2, 4),
-          promotion: res.bestMove[4] as PieceSymbol | undefined,
-        });
-        if (opp) {
-          setFen(c.fen());
-          setLastMove({ from: opp.from, to: opp.to });
-          playChessSound(c.inCheck() ? 'check' : opp.captured ? 'capture' : 'move', settings.soundEnabled);
-        }
-      }
+      // Live Coach evaluation of the player's endgame technique
+      const { classification, winLoss } = classifyMove({
+        color: selected.userColor,
+        evalBefore: beforeScore!,
+        evalAfter: afterRes.topScore,
+        isBook: false,
+        isEngineBest: beforeBest === uci,
+      });
+
+      const threwAwayObjective =
+        (selected.objective === 'win' && winLoss >= 18) ||
+        (selected.objective === 'draw' && userWinAfter < 28 && winLoss >= 14);
+
+      const fb = explainMove({
+        ply: 40 + nextCount * 2,
+        fenBefore,
+        fenAfter,
+        playedUci: uci,
+        playedSan: moved.san,
+        color: selected.userColor,
+        classification: threwAwayObjective && classification !== 'blunder' ? 'mistake' : classification,
+        evalBefore: beforeScore!,
+        evalAfter: afterRes.topScore,
+        bestMoveUci: beforeBest,
+        pvUci: beforePv,
+        refutationPvUci: afterRes.lines[0]?.uciMoves ?? (afterRes.bestMove ? [afterRes.bestMove] : []),
+      });
 
       setThinking(false);
 
-      if (c.isCheckmate()) {
-        setStatus('failed');
+      if (threwAwayObjective && afterRes.bestMove) {
         playChessSound('wrong', settings.soundEnabled);
+        setArrows(fb.arrows);
+        setPendingBotReplyUci(afterRes.bestMove);
         setCoachFeedback({
-          headline: 'Stockfish Menemukan Skakmat — Coba Lagi!',
-          explanation: 'Gunakan tombol Ulang Posisi untuk mencoba teknik endgame ini lagi.',
-          arrows: [],
-          motifTags: ['Retry'],
-          classification: 'blunder',
+          ...fb,
+          headline:
+            selected.objective === 'win'
+              ? `Hati-hati! ${moved.san} Melepaskan Kemenangan Teoritis`
+              : `Hati-hati! ${moved.san} Membahayakan Pertahanan Seri`,
+          bestIdea: fb.bestIdea ?? `Ingat prinsip: ${selected.hintIdea}`,
         });
-      } else if (c.isDraw()) {
-        if (selected.objective === 'draw') {
-          setStatus('success');
-          playChessSound('correct', settings.soundEnabled);
-          onCompleteEndgame(selected.id);
-        } else {
-          setStatus('failed');
-          setCoachFeedback({
-            headline: 'Posisi Berakhir Seri — Coba Lagi!',
-            explanation: 'Target posisi ini adalah menang penuh. Tekan Undo atau Ulang Posisi.',
-            arrows: [],
-            motifTags: ['Draw'],
-            classification: 'mistake',
-          });
+        return true;
+      }
+
+      setCoachFeedback(fb);
+      if (afterRes.bestMove) {
+        await new Promise((r) => setTimeout(r, 220));
+        if (!ctrl.signal.aborted) {
+          playEngineReplyUci(afterRes.bestMove);
         }
       }
     } catch {
@@ -283,7 +422,7 @@ export function EndgamesPage({ progress, settings, onCompleteEndgame }: Endgames
   };
 
   const handleHint = async () => {
-    if (status !== 'playing' || thinking) return;
+    if (status !== 'playing' || thinking || pendingBotReplyUci) return;
     abortRef.current?.abort();
     const ctrl = new AbortController();
     abortRef.current = ctrl;
@@ -331,19 +470,35 @@ export function EndgamesPage({ progress, settings, onCompleteEndgame }: Endgames
 
   const handleUndo = () => {
     abortRef.current?.abort();
+    const ctrl = new AbortController();
+    abortRef.current = ctrl;
     const c = chessRef.current;
-    c.undo();
+    const undone = c.undo();
     if (c.turn() !== selected.userColor) c.undo();
+    if (undone) {
+      setUserMovesCount((n) => Math.max(0, n - 1));
+    }
+    const hist = c.history({ verbose: true });
+    const prev = hist[hist.length - 1];
+    setLastMove(prev ? { from: prev.from, to: prev.to } : null);
     setFen(c.fen());
     setStatus('playing');
     setThinking(false);
+    setPendingBotReplyUci(null);
     setArrows([]);
     setHintSquares([]);
+    setCoachFeedback({
+      headline: 'Langkah Dibatalkan — Coba Teknik Lebih Akurat',
+      explanation: selected.hintIdea,
+      arrows: [],
+      motifTags: ['Retry'],
+    });
+    void warmEvalForTurn(c.fen(), ctrl.signal);
   };
 
   return (
-    <div className="mx-auto max-w-6xl space-y-4 p-4 pb-20 md:p-6">
-      <div className="flex flex-wrap items-center justify-between gap-2">
+    <div className="mx-auto max-w-[1220px] space-y-5 p-4 pb-24 md:p-7">
+      <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex items-center gap-3">
           <button
             type="button"
@@ -351,84 +506,116 @@ export function EndgamesPage({ progress, settings, onCompleteEndgame }: Endgames
               abortRef.current?.abort();
               setSelected(null);
             }}
-            className="inline-flex items-center gap-1 rounded-lg bg-[#262421] px-3 py-1.5 text-xs font-semibold text-[#d6d1c7] ring-1 ring-white/10 hover:bg-[#312e2b]"
+            className="btn-arena-secondary inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-bold"
           >
             <ArrowLeft className="h-3.5 w-3.5" />
             Daftar Endgame
           </button>
           <div>
-            <div className="text-xs font-bold text-[#95c95e]">
+            <h1 className="text-lg font-extrabold text-white md:text-xl">{selected.title}</h1>
+            <div className="text-xs font-semibold text-[#95c95e]">
               {TIER_META[selected.tier].label} •{' '}
               {selected.objective === 'win'
                 ? 'Objektif: Menang (Skakmat)'
                 : `Objektif: Seri (${userMovesCount}/${selected.drawTargetMoves ?? 8} langkah)`}
             </div>
-            <h1 className="text-base font-extrabold text-[#f0ece4] md:text-lg">{selected.title}</h1>
           </div>
         </div>
       </div>
 
-      <div className="grid gap-5 lg:grid-cols-[minmax(0,540px)_1fr]">
-        <div>
-          <ChessBoard
-            fen={fen}
-            orientation={selected.userColor}
-            theme={settings.boardTheme}
-            interactive={status === 'playing' && !thinking}
-            allowedColor={selected.userColor}
-            lastMove={lastMove}
-            arrows={arrows}
-            hintSquares={hintSquares}
-            showCoordinates={settings.showCoordinates}
-            onMove={handleEndgameMove}
-          />
+      <div className="grid gap-5 lg:grid-cols-[minmax(0,560px)_1fr]">
+        <div className="space-y-2.5">
+          <div className="flex items-stretch gap-2">
+            <div className="hidden sm:flex">
+              <EvalBar score={liveScore} orientation={selected.userColor} />
+            </div>
+            <div className="flex-1">
+              <ChessBoard
+                fen={fen}
+                orientation={selected.userColor}
+                theme={settings.boardTheme}
+                interactive={status === 'playing' && !thinking && !pendingBotReplyUci}
+                allowedColor={selected.userColor}
+                lastMove={lastMove}
+                arrows={arrows}
+                hintSquares={hintSquares}
+                showCoordinates={settings.showCoordinates}
+                allowArrows={settings.allowArrows}
+                premoveEnabled={settings.allowPremove && status === 'playing' && !pendingBotReplyUci}
+                onMove={handleEndgameMove}
+              />
+            </div>
+          </div>
+          <div className="sm:hidden">
+            <EvalBar score={liveScore} orientation={selected.userColor} horizontal />
+          </div>
         </div>
 
         <div className="space-y-4">
-          <CoachPanel feedback={coachFeedback} thinking={thinking} subtitle="Endgame Coach">
+          <CoachPanel feedback={coachFeedback} thinking={thinking} subtitle="Endgame Coach Live">
             <div className="flex flex-wrap gap-2">
-              {status === 'playing' && (
+              {pendingBotReplyUci ? (
                 <>
                   <button
                     type="button"
-                    disabled={thinking}
-                    onClick={handleHint}
-                    className="inline-flex items-center gap-1.5 rounded-lg bg-amber-500/20 px-3.5 py-2 text-xs font-bold text-amber-300 ring-1 ring-amber-400/40 hover:bg-amber-500/30 disabled:opacity-40"
+                    onClick={handleUndo}
+                    className="btn-arena-primary inline-flex items-center gap-1.5 rounded-xl px-4 py-2 text-xs font-extrabold"
                   >
-                    <Lightbulb className="h-3.5 w-3.5" />
-                    Minta Hint
+                    <Undo2 className="h-3.5 w-3.5" />
+                    Undo & Perbaiki
                   </button>
                   <button
                     type="button"
-                    disabled={thinking || userMovesCount === 0}
-                    onClick={handleUndo}
-                    className="inline-flex items-center gap-1.5 rounded-lg bg-[#34312d] px-3 py-2 text-xs font-semibold text-[#d6d1c7] hover:bg-[#413d38] disabled:opacity-40"
+                    onClick={() => playEngineReplyUci(pendingBotReplyUci)}
+                    className="btn-arena-secondary rounded-xl px-3.5 py-2 text-xs font-bold"
                   >
-                    <Undo2 className="h-3.5 w-3.5" />
-                    Undo
+                    Tetap Lanjutkan
+                  </button>
+                </>
+              ) : (
+                <>
+                  {status === 'playing' && (
+                    <>
+                      <button
+                        type="button"
+                        disabled={thinking}
+                        onClick={handleHint}
+                        className="btn-arena-amber inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-extrabold disabled:opacity-40"
+                      >
+                        <Lightbulb className="h-3.5 w-3.5" />
+                        Minta Hint
+                      </button>
+                      <button
+                        type="button"
+                        disabled={thinking || userMovesCount === 0}
+                        onClick={handleUndo}
+                        className="btn-arena-secondary inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-bold disabled:opacity-40"
+                      >
+                        <Undo2 className="h-3.5 w-3.5" />
+                        Undo
+                      </button>
+                    </>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => startEndgame(selected)}
+                    className="btn-arena-secondary inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-xs font-bold text-[#a6d973]"
+                  >
+                    <RotateCcw className="h-3.5 w-3.5" />
+                    Ulang Posisi
                   </button>
                 </>
               )}
-              <button
-                type="button"
-                onClick={() => startEndgame(selected)}
-                className="inline-flex items-center gap-1.5 rounded-lg bg-[#81b64c]/20 px-3.5 py-2 text-xs font-bold text-[#a6d973] ring-1 ring-[#81b64c]/40 hover:bg-[#81b64c]/30"
-              >
-                <RotateCcw className="h-3.5 w-3.5" />
-                Ulang Posisi
-              </button>
             </div>
           </CoachPanel>
 
           {/* Principle Checklist */}
-          <div className="rounded-xl border border-white/10 bg-[#262421] p-4 space-y-2.5">
-            <div className="text-xs font-bold uppercase tracking-wider text-[#a6a29a]">
-              Panduan Prinsip Endgame
-            </div>
-            <ul className="space-y-2 text-xs leading-relaxed text-[#d6d1c7]">
+          <div className="arena-panel space-y-2.5 rounded-2xl p-4">
+            <div className="text-xs font-extrabold text-[#d2cec7]">Panduan Prinsip Endgame</div>
+            <ul className="space-y-2 text-xs leading-relaxed text-[#e2dfd9]">
               {selected.coachTips.map((tip, idx) => (
-                <li key={idx} className="flex items-start gap-2">
-                  <span className="mt-0.5 flex h-4 w-4 shrink-0 items-center justify-center rounded-full bg-[#81b64c]/20 text-[10px] font-bold text-[#95c95e]">
+                <li key={idx} className="flex items-start gap-2.5">
+                  <span className="font-mono-num mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-[#2a3521] text-[10px] font-extrabold text-[#95c95e]">
                     {idx + 1}
                   </span>
                   <span>{tip}</span>

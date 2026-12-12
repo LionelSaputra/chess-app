@@ -2,12 +2,14 @@ import { useCallback, useEffect, useState } from 'react';
 import type {
   GameReviewData,
   NavTab,
+  OpeningBotSetup,
   PuzzleTheme,
   SavedGame,
   UserProgress,
   UserSettings,
 } from './types/chess';
 import {
+  computePuzzleRatingDelta,
   createDefaultProgress,
   localStorageRepo,
   touchDailyActivity,
@@ -19,6 +21,7 @@ import { Sidebar } from './components/Sidebar';
 import { DashboardPage } from './pages/DashboardPage';
 import { PlayBotPage } from './pages/PlayBotPage';
 import { GameReviewPage } from './pages/GameReviewPage';
+import { AnalysisBoardPage } from './pages/AnalysisBoardPage';
 import { CurriculumPage } from './pages/CurriculumPage';
 import { PuzzlesPage } from './pages/PuzzlesPage';
 import { OpeningsPage } from './pages/OpeningsPage';
@@ -29,6 +32,8 @@ export function App() {
   const [activeTab, setActiveTab] = useState<NavTab>('dashboard');
   const [reviewGameId, setReviewGameId] = useState<string | null>(null);
   const [puzzleInitialTheme, setPuzzleInitialTheme] = useState<PuzzleTheme | null>(null);
+  const [analysisInitialFen, setAnalysisInitialFen] = useState<string | null>(null);
+  const [botInitialOpening, setBotInitialOpening] = useState<OpeningBotSetup | null>(null);
   const [progress, setProgress] = useState<UserProgress>(() => localStorageRepo.getProgress());
   const [settings, setSettings] = useState<UserSettings>(() => localStorageRepo.getSettings());
   const [games, setGames] = useState<SavedGame[]>([]);
@@ -36,6 +41,10 @@ export function App() {
   useEffect(() => {
     void localStorageRepo.listGames().then(setGames);
   }, []);
+
+  useEffect(() => {
+    localStorageRepo.saveProgress(progress);
+  }, [progress]);
 
   const handleNavigate = useCallback((tab: NavTab, puzzleTheme?: PuzzleTheme) => {
     if (tab === 'puzzles' && puzzleTheme) {
@@ -45,11 +54,7 @@ export function App() {
   }, []);
 
   const updateProgress = useCallback((updater: (prev: UserProgress) => UserProgress) => {
-    setProgress((prev) => {
-      const next = updater(prev);
-      localStorageRepo.saveProgress(next);
-      return next;
-    });
+    setProgress(updater);
   }, []);
 
   const handleUpdateSettings = (next: UserSettings) => {
@@ -96,6 +101,19 @@ export function App() {
     setActiveTab('review');
   }, []);
 
+  const handleOpenInAnalysis = useCallback((fen: string) => {
+    setAnalysisInitialFen(fen);
+    setActiveTab('analysis');
+  }, []);
+
+  const handlePracticeOpeningVsBot = useCallback((setup: OpeningBotSetup) => {
+    setBotInitialOpening(setup);
+    setActiveTab('play');
+  }, []);
+
+  const clearAnalysisInitialFen = useCallback(() => setAnalysisInitialFen(null), []);
+  const clearBotInitialOpening = useCallback(() => setBotInitialOpening(null), []);
+
   const handleCompleteLesson = useCallback(
     (lessonId: string) => {
       updateProgress((prev) => {
@@ -113,12 +131,23 @@ export function App() {
   );
 
   const handlePuzzleResult = useCallback(
-    (puzzleId: string, puzzleRating: number, solvedCleanly: boolean) => {
+    (puzzleId: string, puzzleRating: number, outcome: 'win' | 'loss' | 'retry') => {
       updateProgress((prev) => {
-        const expected = 1 / (1 + Math.pow(10, (puzzleRating - prev.puzzleRating) / 400));
-        const delta = Math.round(24 * ((solvedCleanly ? 1 : 0.35) - expected));
+        if (outcome === 'loss') {
+          const delta = computePuzzleRatingDelta(prev.puzzleRating, puzzleRating, 'loss');
+          const base = touchDailyActivity(prev, 0);
+          return {
+            ...base,
+            puzzleRating: Math.max(400, Math.min(2800, base.puzzleRating + delta)),
+          };
+        }
+
+        const delta =
+          outcome === 'win'
+            ? computePuzzleRatingDelta(prev.puzzleRating, puzzleRating, 'win')
+            : 0;
         const already = prev.solvedPuzzleIds.includes(puzzleId);
-        const base = touchDailyActivity(prev, solvedCleanly ? 20 : 10);
+        const base = touchDailyActivity(prev, outcome === 'win' ? 20 : 5);
         return {
           ...base,
           puzzleRating: Math.max(400, Math.min(2800, base.puzzleRating + delta)),
@@ -140,6 +169,19 @@ export function App() {
     [updateProgress],
   );
 
+  const handleRushRecord = useCallback(
+    (rushScore: number) => {
+      updateProgress((prev) => {
+        const base = touchDailyActivity(prev, Math.min(50, rushScore * 5));
+        return {
+          ...base,
+          bestPuzzleRush: Math.max(base.bestPuzzleRush ?? 0, rushScore),
+        };
+      });
+    },
+    [updateProgress],
+  );
+
   const handleOpeningDrilled = useCallback(
     (openingId: string, mistakes: number) => {
       updateProgress((prev) => {
@@ -157,7 +199,6 @@ export function App() {
           ...base,
           drilledOpeningIds:
             mastered && !already ? [...base.drilledOpeningIds, openingId] : base.drilledOpeningIds,
-          openingMistakes: { ...base.openingMistakes, [openingId]: mistakes },
           openingReviewDue: { ...(base.openingReviewDue ?? {}), [openingId]: nextDueAt },
         };
       });
@@ -182,13 +223,14 @@ export function App() {
   );
 
   return (
-    <div className="flex min-h-screen bg-[#161512] text-[#f0ece4]">
+    <div className="flex min-h-screen flex-col bg-[#302e2b] text-[#f8f7f4] md:flex-row">
       <Sidebar activeTab={activeTab} onSelect={setActiveTab} progress={progress} />
 
       <main className="min-w-0 flex-1 overflow-y-auto">
         {activeTab === 'dashboard' && (
           <DashboardPage
             progress={progress}
+            settings={settings}
             games={games}
             totalLessons={LESSONS.length}
             totalOpenings={OPENINGS.length}
@@ -205,6 +247,8 @@ export function App() {
             onGameSaved={handleGameSaved}
             onOpenReview={handleOpenReview}
             onOpenSettings={() => setActiveTab('settings')}
+            initialOpening={botInitialOpening}
+            onClearInitialOpening={clearBotInitialOpening}
           />
         )}
 
@@ -225,6 +269,15 @@ export function App() {
           />
         )}
 
+        {activeTab === 'analysis' && (
+          <AnalysisBoardPage
+            settings={settings}
+            onOpenSettings={() => setActiveTab('settings')}
+            initialFen={analysisInitialFen}
+            onClearInitialFen={clearAnalysisInitialFen}
+          />
+        )}
+
         {activeTab === 'curriculum' && (
           <CurriculumPage
             progress={progress}
@@ -237,10 +290,13 @@ export function App() {
           <PuzzlesPage
             progress={progress}
             settings={settings}
+            games={games}
             initialTheme={puzzleInitialTheme}
             onClearInitialTheme={() => setPuzzleInitialTheme(null)}
             onPuzzleResult={handlePuzzleResult}
             onStreakRecord={handleStreakRecord}
+            onRushRecord={handleRushRecord}
+            onOpenInAnalysis={handleOpenInAnalysis}
           />
         )}
 
@@ -249,6 +305,8 @@ export function App() {
             progress={progress}
             settings={settings}
             onOpeningDrilled={handleOpeningDrilled}
+            onPracticeVsBot={handlePracticeOpeningVsBot}
+            onOpenInAnalysis={handleOpenInAnalysis}
           />
         )}
 
@@ -265,9 +323,7 @@ export function App() {
             settings={settings}
             onUpdateSettings={handleUpdateSettings}
             onResetProgress={() => {
-              const fresh = createDefaultProgress();
-              setProgress(fresh);
-              localStorageRepo.saveProgress(fresh);
+              setProgress(createDefaultProgress());
             }}
           />
         )}

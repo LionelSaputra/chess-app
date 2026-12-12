@@ -121,6 +121,7 @@ export function scoreToWinPercentForColor(score: EngineScore, color: PieceColor)
 
 export function formatScore(score: EngineScore): string {
   if (score.type === 'mate') {
+    if (score.delivered || score.value === 0) return '#';
     return score.value > 0 ? `M${score.value}` : `-M${Math.abs(score.value)}`;
   }
   const pawns = Math.round(score.value / 10) / 10;

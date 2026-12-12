@@ -4,6 +4,8 @@ import {
   buildGroundedPrompts,
   createDefaultAiConfig,
   extractCandidateMove,
+  getAiProviderLabel,
+  isAiCoachReady,
 } from '../llmCoach';
 
 describe('BYOK AI/LLM Coach Grounding & Adapter', () => {
@@ -77,6 +79,10 @@ describe('BYOK AI/LLM Coach Grounding & Adapter', () => {
     );
     expect(gRes.ok).toBe(true);
     expect(gRes.answer).toContain('c3 menyiapkan d4');
+    const [geminiUrl, geminiInit] = fetchSpy.mock.calls[0];
+    expect(String(geminiUrl)).not.toContain('fake-key');
+    expect(String(geminiUrl)).not.toContain('?key=');
+    expect((geminiInit?.headers as Record<string, string>)['x-goog-api-key']).toBe('fake-key');
 
     // OpenAI-compatible (Ollama) success
     fetchSpy.mockResolvedValueOnce(
@@ -118,6 +124,71 @@ describe('BYOK AI/LLM Coach Grounding & Adapter', () => {
     );
     expect(failRes.ok).toBe(false);
     expect(failRes.error).toContain('CORS');
+
+    // Custom OpenAI-compatible provider (handles full /chat/completions URL & optional key)
+    fetchSpy.mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          choices: [{ message: { content: 'Kontrol pusat dengan d4 sangat kuat.' } }],
+        }),
+        { status: 200 },
+      ),
+    );
+    const customCfg = {
+      provider: 'custom' as const,
+      customLabel: 'DeepSeek',
+      apiFormat: 'openai' as const,
+      model: 'deepseek-chat',
+      baseUrl: 'https://api.deepseek.com/v1/chat/completions',
+      persistKey: false,
+      enabled: true,
+    };
+    expect(isAiCoachReady(customCfg, '')).toBe(true);
+    expect(isAiCoachReady({ ...customCfg, baseUrl: '' }, 'k')).toBe(false);
+    expect(getAiProviderLabel(customCfg)).toBe('DeepSeek');
+
+    const cRes = await askByokAiCoach(
+      { fen: sampleFen },
+      'Apa rencana utama?',
+      { config: customCfg, apiKey: 'ds-secret', skipStockfishCheck: true },
+    );
+    expect(cRes.ok).toBe(true);
+    expect(cRes.answer).toContain('Kontrol pusat');
+    const [customUrl, customInit] = fetchSpy.mock.calls[fetchSpy.mock.calls.length - 1];
+    expect(String(customUrl)).toBe('https://api.deepseek.com/v1/chat/completions');
+    expect((customInit?.headers as Record<string, string>).Authorization).toBe('Bearer ds-secret');
+
+    // Custom Anthropic-compatible provider (/messages + x-api-key + anthropic-version)
+    fetchSpy.mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          content: [{ type: 'text', text: 'Gajah c4 menekan titik lemah f7.' }],
+        }),
+        { status: 200 },
+      ),
+    );
+    const anthropicCustom = {
+      provider: 'custom' as const,
+      customLabel: 'My Claude Proxy',
+      apiFormat: 'anthropic' as const,
+      model: 'claude-3-5-haiku-latest',
+      baseUrl: 'https://proxy.example.com/v1',
+      persistKey: false,
+      enabled: true,
+    };
+    const aRes = await askByokAiCoach(
+      { fen: sampleFen },
+      'Apa ancaman utama?',
+      { config: anthropicCustom, apiKey: 'sk-ant-test', skipStockfishCheck: true },
+    );
+    expect(aRes.ok).toBe(true);
+    expect(aRes.answer).toContain('f7');
+    const [anthUrl, anthInit] = fetchSpy.mock.calls[fetchSpy.mock.calls.length - 1];
+    expect(String(anthUrl)).toBe('https://proxy.example.com/v1/messages');
+    const anthHeaders = anthInit?.headers as Record<string, string>;
+    expect(anthHeaders['x-api-key']).toBe('sk-ant-test');
+    expect(anthHeaders['anthropic-version']).toBe('2023-06-01');
+    expect(anthHeaders['anthropic-dangerous-direct-browser-access']).toBe('true');
 
     fetchSpy.mockRestore();
   });
