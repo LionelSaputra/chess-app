@@ -81,8 +81,8 @@ npm run preview
 │   ├── pages/          # 9 halaman utama aplikasi
 │   ├── services/       # Integrasi Lichess Daily Puzzle (dengan fallback offline)
 │   └── storage/        # Repository IndexedDB & localStorage
-├── DESIGN.md           # Dokumentasi sistem desain (Arena Interaktif)
-└── PRODUCT.md          # Ringkasan produk & prinsip desain
+├── LICENSE             # Lisensi MIT
+└── README.md
 ```
 
 ## Lisensi & Atribusi Pihak Ketiga
